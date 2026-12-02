@@ -7,7 +7,7 @@ import torch
 from torch import nn, optim
 
 from qm9.dataset import retrieve_dataloaders
-from qm9.experiment import build_model, prepare_batch
+from qm9.experiment import MODEL_REGISTRY, build_model, prepare_batch
 from qm9.utils import compute_mean_mad
 from symmetry import random_rotate
 
@@ -26,23 +26,24 @@ def parse_args():
     parser.add_argument('--nf', type=int, default=128)
     parser.add_argument('--attention', type=int, default=1)
     parser.add_argument('--n_layers', type=int, default=7)
-    parser.add_argument('--property', default='alpha', help='QM9 target, raw models support alpha')
+    parser.add_argument('--property', default='alpha', help='QM9 target')
     parser.add_argument('--num_workers', type=int, default=0)
     parser.add_argument('--charge_power', type=int, default=2)
     parser.add_argument('--dataset_paper', default='cormorant')
     parser.add_argument('--node_attr', type=int, default=0)
     parser.add_argument('--weight_decay', type=float, default=1e-16)
     parser.add_argument('--data-dir', default='qm9/temp')
-    parser.add_argument('--model', choices=('egnn', 'raw'), default='egnn')
+    parser.add_argument('--model', choices=MODEL_REGISTRY, default='egnn')
     parser.add_argument('--rotation-aug', action='store_true')
     parser.add_argument('--train-size', type=int, help='seeded subset size, defaults to the full training split')
     parser.add_argument('--max-steps', type=int, help='optimizer-step budget and cosine schedule horizon')
     parser.add_argument('--eval-steps', type=int, nargs='+', default=[], help='steps to validate and save')
     args = parser.parse_args()
-    if args.rotation_aug and args.model != 'raw':
-        parser.error('--rotation-aug requires --model raw')
-    if args.model == 'raw' and args.property != 'alpha':
-        parser.error('--model raw requires --property alpha')
+    model_spec = MODEL_REGISTRY[args.model]
+    if args.rotation_aug and not model_spec.supports_rotation_aug:
+        parser.error(f'--model {args.model} does not support --rotation-aug')
+    if model_spec.required_target is not None and args.property != model_spec.required_target:
+        parser.error(f'--model {args.model} requires --property {model_spec.required_target}')
     if any(value < 1 for value in (args.batch_size, args.epochs, args.test_interval, args.log_interval)):
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:

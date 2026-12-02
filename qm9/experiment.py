@@ -1,5 +1,8 @@
 """Model construction and batch preparation shared by QM9 training and evaluation."""
 
+from dataclasses import dataclass
+from typing import Optional, Type
+
 import torch
 
 from qm9.models import EGNN, NonEquivGNN
@@ -7,8 +10,21 @@ from qm9.utils import get_adj_matrix, preprocess_input
 from symmetry import center
 
 
+@dataclass(frozen=True)
+class ModelSpec:
+    model_type: Type[torch.nn.Module]
+    supports_rotation_aug: bool = False
+    required_target: Optional[str] = None
+
+
+MODEL_REGISTRY = {
+    'egnn': ModelSpec(EGNN),
+    'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True, required_target='alpha'),
+}
+
+
 def build_model(config, in_node_nf, device):
-    model_type = {'egnn': EGNN, 'raw': NonEquivGNN}[config.model]
+    model_type = MODEL_REGISTRY[config.model].model_type
     return model_type(
         in_node_nf=in_node_nf, in_edge_nf=0, hidden_nf=config.nf, device=device,
         n_layers=config.n_layers, attention=config.attention, node_attr=config.node_attr,

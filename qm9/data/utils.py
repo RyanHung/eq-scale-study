@@ -10,7 +10,7 @@ from qm9.data.prepare import prepare_dataset
 
 
 def initialize_datasets(args, datadir, dataset, subset=None, splits=None,
-                        force_download=False, subtract_thermo=False):
+                        force_download=False, subtract_thermo=False, shuffle=True):
     """
     Initialize datasets.
 
@@ -74,7 +74,8 @@ def initialize_datasets(args, datadir, dataset, subset=None, splits=None,
 
     # Now initialize MolecularDataset based upon loaded data
     datasets = {split: ProcessedDataset(data, num_pts=num_pts.get(
-        split, -1), included_species=all_species, subtract_thermo=subtract_thermo) for split, data in datasets.items()}
+        split, -1), included_species=all_species, subtract_thermo=subtract_thermo,
+        shuffle=shuffle) for split, data in datasets.items()}
 
     # Now initialize MolecularDataset based upon loaded data
 

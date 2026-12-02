@@ -176,6 +176,54 @@ python -u main_qm9.py --num_workers 2 --lr 5e-4 --property U0 --exp_name exp_1_U
 python -u main_qm9.py --num_workers 2 --lr 5e-4 --property zpve --exp_name exp_1_zpve
 ```
 
+#### QM9 α rotation augmentation
+
+The experiment compares EGNN, a GNN using centered Cartesian coordinates, and the
+same raw GNN with a fresh proper rotation for each molecule at each training
+presentation. Validation uses the centered stored orientations. Cached splits
+default to `qm9/temp/qm9/{train,valid,test}.npz`. Pass `--data-dir` to use a
+different parent directory for `qm9`.
+
+Run all three CPU smoke tests and evaluate their final checkpoints:
+
+```bash
+common=(--property alpha --train-size 16 --batch_size 8 --nf 8 --n_layers 1
+        --max-steps 3 --eval-steps 1 2 --no-cuda --outf /tmp/qm9-rotation-check)
+python -u main_qm9.py "${common[@]}" --exp_name egnn
+python -u main_qm9.py "${common[@]}" --exp_name raw --model raw
+python -u main_qm9.py "${common[@]}" --exp_name augmented --model raw --rotation-aug
+python -u evaluate_qm9.py --no-cuda --batch-size 8 --test-size 32 \
+  /tmp/qm9-rotation-check/{egnn,raw,augmented}/step_3.pt
+```
+
+This example matched-step sweep uses three seeds and three nested subset sizes
+per seed. Each run saves both step budgets from the same cosine schedule.
+Run the individual commands as separate Slurm jobs as needed.
+
+```bash
+for seed in 1 2 3; do
+  for size in 1000 5000 20000; do
+    common=(--property alpha --seed "$seed" --train-size "$size" --lr 5e-4
+            --num_workers 2 --max-steps 10000 --eval-steps 1000 10000)
+    python -u main_qm9.py "${common[@]}" --exp_name "egnn_s${seed}_n${size}"
+    python -u main_qm9.py "${common[@]}" --exp_name "raw_s${seed}_n${size}" --model raw
+    python -u main_qm9.py "${common[@]}" --exp_name "aug_s${seed}_n${size}" --model raw --rotation-aug
+  done
+done
+
+python -u evaluate_qm9.py qm9/logs/{egnn,raw,aug}_s1_n1000/step_{1000,10000}.pt
+```
+
+`run.json` records the configuration, original training split row indices,
+normalization statistics, and trainable parameter count. `metrics.json` records
+validation MAE, optimizer steps, examples processed, and training time excluding
+validation and checkpoint writing. `best.pt` is selected by validation MAE.
+Compare elapsed training time alongside matched steps. The evaluator uses the
+full fixed test split by default and shares the same seeded proper rotations
+across checkpoints. It reports stored and rotated MAE, mean absolute and RMS
+prediction drift in bohr³, and the RMS angle derivative across molecules and
+Cartesian axes in bohr³/radian.
+
 #### Acknowledgements
 The Robert Bosch GmbH is acknowledged for financial support.
 

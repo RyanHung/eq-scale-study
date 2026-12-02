@@ -1,15 +1,16 @@
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 from qm9.data.utils import initialize_datasets
 from qm9.args import init_argparse
 from qm9.data.collate import collate_fn
 import torch
 
-def retrieve_dataloaders(batch_size, num_workers=1):
+def retrieve_dataloaders(batch_size, num_workers=1, *, data_dir=None, train_size=None, seed=1):
     # Initialize dataloader
     args = init_argparse('qm9')
-    args, datasets, num_species, charge_scale = initialize_datasets(args, args.datadir, 'qm9',
+    args, datasets, num_species, charge_scale = initialize_datasets(args, data_dir or args.datadir, 'qm9',
                                                                     subtract_thermo=args.subtract_thermo,
-                                                                    force_download=args.force_download
+                                                                    force_download=args.force_download,
+                                                                    shuffle=False,
                                                                     )
     qm9_to_eV = {'U0': 27.2114, 'U': 27.2114, 'G': 27.2114, 'H': 27.2114, 'zpve': 27211.4, 'gap': 27.2114, 'homo': 27.2114,
                  'lumo': 27.2114}
@@ -18,10 +19,19 @@ def retrieve_dataloaders(batch_size, num_workers=1):
         dataset.convert_units(qm9_to_eV)
 
 
-    # Construct PyTorch dataloaders from datasets
+    train = datasets['train']
+    size = len(train) if train_size is None else train_size
+    if not 1 <= size <= len(train):
+        raise ValueError(f'train size must be between 1 and {len(train)}')
+    subset_generator = torch.Generator().manual_seed(seed)
+    indices = torch.randperm(len(train), generator=subset_generator)[:size].tolist()
+    # ProcessedDataset has no internal permutation, so these are NPZ row indices.
+    datasets['train'] = Subset(train, indices)
+
     dataloaders = {split: DataLoader(dataset,
                                      batch_size=batch_size,
-                                     shuffle=args.shuffle if (split == 'train') else False,
+                                     shuffle=split == 'train',
+                                     generator=torch.Generator().manual_seed(seed + (1 if split == 'train' else 0)),
                                      num_workers=num_workers,
                                      collate_fn=collate_fn)
                          for split, dataset in datasets.items()}

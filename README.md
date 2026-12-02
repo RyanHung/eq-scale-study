@@ -176,13 +176,17 @@ python -u main_qm9.py --num_workers 2 --lr 5e-4 --property U0 --exp_name exp_1_U
 python -u main_qm9.py --num_workers 2 --lr 5e-4 --property zpve --exp_name exp_1_zpve
 ```
 
-#### QM9 α rotation augmentation
+#### QM9 rotation augmentation
 
 The experiment compares EGNN, a GNN using centered Cartesian coordinates, and the
 same raw GNN with a fresh proper rotation for each molecule at each training
 presentation. Validation uses the centered stored orientations. Cached splits
 default to `qm9/temp/qm9/{train,valid,test}.npz`. Pass `--data-dir` to use a
 different parent directory for `qm9`.
+
+The default target is `alpha`. All three arms also accept `mu`, `r2`, `homo`,
+`lumo`, `gap`, `zpve`, `U0`, `U`, `H`, `G`, `Cv`, `A`, `B`, and `C`
+through `--property`.
 
 Run all three CPU smoke tests and evaluate their final checkpoints:
 
@@ -220,9 +224,9 @@ validation MAE, optimizer steps, examples processed, and training time excluding
 validation and checkpoint writing. `best.pt` is selected by validation MAE.
 Compare elapsed training time alongside matched steps. The evaluator uses the
 full fixed test split by default and shares the same seeded proper rotations
-across checkpoints. It reports stored and rotated MAE, mean absolute and RMS
-prediction drift in bohr³, and the RMS angle derivative across molecules and
-Cartesian axes in bohr³/radian.
+across checkpoints. It reads the target from each checkpoint and reports stored
+and rotated MAE and prediction drift in that target's units. It reports the RMS
+angle derivative across molecules and Cartesian axes in those units per radian.
 
 #### Acknowledgements
 The Robert Bosch GmbH is acknowledged for financial support.

@@ -1,7 +1,7 @@
 """Model construction and batch preparation shared by QM9 training and evaluation."""
 
 from dataclasses import dataclass
-from typing import Optional, Type
+from typing import Type
 
 import torch
 
@@ -14,12 +14,11 @@ from symmetry import center
 class ModelSpec:
     model_type: Type[torch.nn.Module]
     supports_rotation_aug: bool = False
-    required_target: Optional[str] = None
 
 
 MODEL_REGISTRY = {
     'egnn': ModelSpec(EGNN),
-    'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True, required_target='alpha'),
+    'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True),
 }
 
 

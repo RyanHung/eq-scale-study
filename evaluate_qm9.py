@@ -1,4 +1,4 @@
-"""Evaluate stored and randomly rotated QM9 test molecules for alpha checkpoints."""
+"""Evaluate QM9 checkpoints on stored and randomly rotated test molecules."""
 
 import argparse
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, Subset
 
-from qm9.dataset import retrieve_dataloaders
+from qm9.dataset import QM9_PROPERTY_UNITS, retrieve_dataloaders
 from qm9.experiment import build_model, prepare_batch
 from symmetry import random_rotate
 
@@ -30,6 +30,7 @@ def angle_derivatives(model, positions, inputs, scale):
 
 def evaluate_checkpoint(checkpoint, loader, charge_scale, device, rotation_seed):
     config = argparse.Namespace(**checkpoint['config'])
+    unit = QM9_PROPERTY_UNITS[config.property]
     model = build_model(config, checkpoint['in_node_nf'], device)
     model.load_state_dict(checkpoint['model_state'])
     model.eval()
@@ -54,6 +55,7 @@ def evaluate_checkpoint(checkpoint, loader, charge_scale, device, rotation_seed)
     stored_mae, rotated_mae, drift_mae, drift_mse, derivative_sum = totals.tolist()
     return {
         'model': config.model, 'rotation_aug': config.rotation_aug,
+        'property': config.property, 'property_unit': unit,
         'train_size': len(checkpoint['train_indices']), 'training_seed': config.seed,
         'optimizer_steps': checkpoint['optimizer_steps'],
         'examples_processed': checkpoint['examples_processed'],
@@ -61,11 +63,11 @@ def evaluate_checkpoint(checkpoint, loader, charge_scale, device, rotation_seed)
         'parameter_count': checkpoint['parameter_count'],
         'validation_mae': checkpoint['validation_mae'],
         'test_molecules': count, 'rotation_seed': rotation_seed,
-        'stored_mae_bohr3': stored_mae / count,
-        'rotated_mae_bohr3': rotated_mae / count,
-        'mean_absolute_drift_bohr3': drift_mae / count,
-        'rms_drift_bohr3': (drift_mse / count) ** 0.5,
-        'angle_derivative_rms_bohr3_per_rad': (derivative_sum / (3 * count)) ** 0.5,
+        f'stored_mae_{unit}': stored_mae / count,
+        f'rotated_mae_{unit}': rotated_mae / count,
+        f'mean_absolute_drift_{unit}': drift_mae / count,
+        f'rms_drift_{unit}': (drift_mse / count) ** 0.5,
+        f'angle_derivative_rms_{unit}_per_rad': (derivative_sum / (3 * count)) ** 0.5,
     }
 
 
@@ -85,8 +87,10 @@ def main():
     loader = None
     for path in args.checkpoints:
         checkpoint = torch.load(path, map_location='cpu', weights_only=True)
-        if checkpoint['config']['property'] != 'alpha':
-            parser.error(f'{path} is not an alpha checkpoint')
+        target = checkpoint['config']['property']
+        if target not in QM9_PROPERTY_UNITS:
+            parser.error(f'{path} has unsupported QM9 target {target!r}. '
+                         f'Choose from {", ".join(QM9_PROPERTY_UNITS)}.')
         data_dir = args.data_dir or checkpoint['config']['data_dir']
         if loader is None:
             evaluation_dir = Path(data_dir).resolve()

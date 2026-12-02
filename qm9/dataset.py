@@ -4,6 +4,29 @@ from qm9.args import init_argparse
 from qm9.data.collate import collate_fn
 import torch
 
+# Scalar targets from the QM9 property table and their units after loading.
+QM9_PROPERTY_UNITS = {
+    'alpha': 'bohr3',
+    'mu': 'D',
+    'r2': 'bohr2',
+    'homo': 'eV',
+    'lumo': 'eV',
+    'gap': 'eV',
+    'zpve': 'meV',
+    'U0': 'eV',
+    'U': 'eV',
+    'H': 'eV',
+    'G': 'eV',
+    'Cv': 'cal_per_mol_K',
+    'A': 'GHz',
+    'B': 'GHz',
+    'C': 'GHz',
+}
+
+# All energy targets in the source QM9 files are in Hartree.
+HARTREE_CONVERSIONS = {'eV': 27.2114, 'meV': 27211.4}
+
+
 def retrieve_dataloaders(batch_size, num_workers=1, *, data_dir=None, train_size=None, seed=1):
     # Initialize dataloader
     args = init_argparse('qm9')
@@ -12,11 +35,13 @@ def retrieve_dataloaders(batch_size, num_workers=1, *, data_dir=None, train_size
                                                                     force_download=args.force_download,
                                                                     shuffle=False,
                                                                     )
-    qm9_to_eV = {'U0': 27.2114, 'U': 27.2114, 'G': 27.2114, 'H': 27.2114, 'zpve': 27211.4, 'gap': 27.2114, 'homo': 27.2114,
-                 'lumo': 27.2114}
+    conversions = {
+        name: HARTREE_CONVERSIONS[unit]
+        for name, unit in QM9_PROPERTY_UNITS.items() if unit in HARTREE_CONVERSIONS
+    }
 
     for dataset in datasets.values():
-        dataset.convert_units(qm9_to_eV)
+        dataset.convert_units(conversions)
 
 
     train = datasets['train']

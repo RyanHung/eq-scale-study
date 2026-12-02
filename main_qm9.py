@@ -6,7 +6,7 @@ from time import perf_counter
 import torch
 from torch import nn, optim
 
-from qm9.dataset import retrieve_dataloaders
+from qm9.dataset import QM9_PROPERTY_UNITS, retrieve_dataloaders
 from qm9.experiment import MODEL_REGISTRY, build_model, prepare_batch
 from qm9.utils import compute_mean_mad
 from symmetry import random_rotate
@@ -26,7 +26,7 @@ def parse_args():
     parser.add_argument('--nf', type=int, default=128)
     parser.add_argument('--attention', type=int, default=1)
     parser.add_argument('--n_layers', type=int, default=7)
-    parser.add_argument('--property', default='alpha', help='QM9 target')
+    parser.add_argument('--property', choices=QM9_PROPERTY_UNITS, default='alpha', help='QM9 target')
     parser.add_argument('--num_workers', type=int, default=0)
     parser.add_argument('--charge_power', type=int, default=2)
     parser.add_argument('--dataset_paper', default='cormorant')
@@ -42,8 +42,6 @@ def parse_args():
     model_spec = MODEL_REGISTRY[args.model]
     if args.rotation_aug and not model_spec.supports_rotation_aug:
         parser.error(f'--model {args.model} does not support --rotation-aug')
-    if model_spec.required_target is not None and args.property != model_spec.required_target:
-        parser.error(f'--model {args.model} requires --property {model_spec.required_target}')
     if any(value < 1 for value in (args.batch_size, args.epochs, args.test_interval, args.log_interval)):
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:

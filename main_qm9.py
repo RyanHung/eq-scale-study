@@ -12,6 +12,12 @@ from qm9.utils import compute_mean_mad
 from symmetry import random_rotate
 
 
+def save_artifact(path, write):
+    temporary = path.with_suffix('.tmp')
+    write(temporary)
+    temporary.replace(path)
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description='Train a QM9 molecular property predictor')
     parser.add_argument('--exp_name', default='exp_1')
@@ -38,6 +44,8 @@ def parse_args():
     parser.add_argument('--train-size', type=int, help='seeded subset size, defaults to the full training split')
     parser.add_argument('--max-steps', type=int, help='optimizer-step budget and cosine schedule horizon')
     parser.add_argument('--eval-steps', type=int, nargs='+', default=[], help='steps to validate and save')
+    parser.add_argument('--validation-steps', type=int, nargs='+', default=[],
+                        help='extra steps to validate without saving a budget checkpoint')
     args = parser.parse_args()
     model_spec = MODEL_REGISTRY[args.model]
     if args.rotation_aug and not model_spec.supports_rotation_aug:
@@ -46,10 +54,11 @@ def parse_args():
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:
         parser.error('--max-steps must be positive')
-    if args.eval_steps and (args.max_steps is None or any(
-        step < 1 or step > args.max_steps for step in args.eval_steps
+    requested_steps = args.eval_steps + args.validation_steps
+    if requested_steps and (args.max_steps is None or any(
+        step < 1 or step > args.max_steps for step in requested_steps
     )):
-        parser.error('--eval-steps requires --max-steps and steps within that budget')
+        parser.error('--eval-steps and --validation-steps require --max-steps and steps within that budget')
     return args
 
 
@@ -68,10 +77,12 @@ def main():
     args = parse_args()
     device = torch.device('cuda' if not args.no_cuda and torch.cuda.is_available() else 'cpu')
     torch.manual_seed(args.seed)
+    started = perf_counter()
     loaders, charge_scale = retrieve_dataloaders(
         args.batch_size, args.num_workers, data_dir=args.data_dir, train_size=args.train_size, seed=args.seed,
     )
     mean, mad = (value.item() for value in compute_mean_mad(loaders, args.property))
+    training_seconds = perf_counter() - started
     scale = mad or 1.0
     train = loaders['train'].dataset
     in_node_nf = train.dataset.num_species * (args.charge_power + 1)
@@ -93,10 +104,9 @@ def main():
         'parameter_count': parameter_count, 'in_node_nf': in_node_nf,
         'species': train.dataset.included_species.tolist(),
     }
-    (output / 'run.json').write_text(json.dumps(metadata, indent=2))
-    results = {'checkpoints': [], 'best_validation': None}
+    save_artifact(output / 'run.json', lambda path: path.write_text(json.dumps(metadata, indent=2)))
+    results = {'checkpoints': [], 'validation_history': [], 'best_validation': None}
     step = examples = 0
-    training_seconds = 0.0
 
     def validate(epoch, save_step):
         val_mae = evaluate(model, loaders['valid'], args, charge_scale, device, mean, scale)
@@ -104,21 +114,26 @@ def main():
             'epoch': epoch, 'optimizer_steps': step, 'examples_processed': examples,
             'training_seconds': training_seconds, 'validation_mae': val_mae,
         }
-        print(json.dumps(metrics), flush=True)
+        print(json.dumps({
+            'model': args.model, 'rotation_aug': args.rotation_aug, 'training_seed': args.seed,
+            'train_size': len(train), 'parameter_count': parameter_count, **metrics,
+        }), flush=True)
+        results['validation_history'].append(metrics)
         checkpoint = {**metadata, **metrics, 'model_state': model.state_dict()}
         if save_step:
             path = f'step_{step}.pt'
-            torch.save(checkpoint, output / path)
+            save_artifact(output / path, lambda temporary: torch.save(checkpoint, temporary))
             results['checkpoints'].append({**metrics, 'file': path})
         best = results['best_validation']
         if best is None or val_mae < best['validation_mae']:
-            torch.save(checkpoint, output / 'best.pt')
+            save_artifact(output / 'best.pt', lambda temporary: torch.save(checkpoint, temporary))
             results['best_validation'] = {**metrics, 'file': 'best.pt'}
-        (output / 'metrics.json').write_text(json.dumps(results, indent=2))
+        save_artifact(output / 'metrics.json', lambda path: path.write_text(json.dumps(results, indent=2)))
 
     step_mode = args.max_steps is not None
     if step_mode:
-        evaluation_steps = {*args.eval_steps, args.max_steps}
+        checkpoint_steps = {*args.eval_steps, args.max_steps}
+        validation_steps = checkpoint_steps.union(args.validation_steps)
         epochs = (args.max_steps + len(loaders['train']) - 1) // len(loaders['train'])
     else:
         epochs = args.epochs
@@ -141,11 +156,11 @@ def main():
                 scheduler.step()
             if batch_idx % args.log_interval == 0:
                 print(f'Epoch {epoch} | step {step} | training loss {loss.item():.4f}', flush=True)
-            if step_mode and step in evaluation_steps:
+            if step_mode and step in validation_steps:
                 if device.type == 'cuda':
                     torch.cuda.synchronize(device)
                 training_seconds += perf_counter() - started
-                validate(epoch, save_step=True)
+                validate(epoch, save_step=step in checkpoint_steps)
                 if step == args.max_steps:
                     break
                 model.train()
@@ -168,7 +183,7 @@ def main():
         model.load_state_dict(best['model_state'])
         results['selected_test_mae'] = evaluate(model, loaders['test'], args, charge_scale, device, mean, scale)
         print(f"Selected checkpoint test MAE {results['selected_test_mae']:.6f}", flush=True)
-        (output / 'metrics.json').write_text(json.dumps(results, indent=2))
+        save_artifact(output / 'metrics.json', lambda path: path.write_text(json.dumps(results, indent=2)))
 
 
 if __name__ == '__main__':

@@ -200,29 +200,79 @@ python -u evaluate_qm9.py --no-cuda --batch-size 8 --test-size 32 \
   /tmp/qm9-rotation-check/{egnn,raw,augmented}/step_3.pt
 ```
 
-This example matched-step sweep uses three seeds and three nested subset sizes
-per seed. Each run saves both step budgets from the same cosine schedule.
-Run the individual commands as separate Slurm jobs as needed.
+##### Matched-step α sweep on Slurm
+
+Run from the repository root with the Python environment for QM9 active.
+Manifest generation expects the three prepared QM9 split files to be on a
+shared filesystem. The manifest records their SHA-256 fingerprints, and each
+job checks them before using the data. Pass `--data-dir` to the generator if
+the splits live outside the default directory. The array uses `python` on
+`PATH`. Set `QM9_PYTHON` to an absolute interpreter path if needed. Set
+`QM9_REPO_DIR` when submitting from outside the repository.
+
+Generate and inspect the three-job pilot. The pilot uses 5,000 molecules,
+seed 1, and validation every 1,000 steps by default. Submit it in
+`train-only` mode and review validation MAE versus steps and training time
+before settling on the full sweep budgets.
 
 ```bash
-for seed in 1 2 3; do
-  for size in 1000 5000 20000; do
-    common=(--property alpha --seed "$seed" --train-size "$size" --lr 5e-4
-            --num_workers 2 --max-steps 10000 --eval-steps 1000 10000)
-    python -u main_qm9.py "${common[@]}" --exp_name "egnn_s${seed}_n${size}"
-    python -u main_qm9.py "${common[@]}" --exp_name "raw_s${seed}_n${size}" --model raw
-    python -u main_qm9.py "${common[@]}" --exp_name "aug_s${seed}_n${size}" --model raw --rotation-aug
-  done
-done
+python sweep_qm9.py generate sweeps/pilot.jsonl --pilot --output sweeps/pilot-runs --dry-run
+head -n 1 sweeps/pilot.jsonl
 
-python -u evaluate_qm9.py qm9/logs/{egnn,raw,aug}_s1_n1000/step_{1000,10000}.pt
+sbatch --array=0-2 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+  slurm/qm9_sweep.sbatch sweeps/pilot.jsonl train-only
+
+MPLBACKEND=Agg python aggregate_qm9.py sweeps/pilot.jsonl \
+  --output sweeps/pilot-summary --validation-only
 ```
+
+The defaults for the full sweep are 1,000, 5,000, and 20,000 molecules, seeds
+1–3, and 2,000- and 10,000-step checkpoints. Each of the 27 jobs trains once
+with the same cosine schedule horizon and evaluates both exact checkpoints,
+for 54 evaluations. Set `--sizes`, `--seeds`, or `--steps` on the generator to
+override the matrix. The largest checkpoint step sets the schedule horizon.
+Use a separate manifest and output root for changed budgets. Adjust the
+`sbatch` resource flags and add your cluster's partition or account flags as
+needed.
+
+```bash
+python sweep_qm9.py generate sweeps/full.jsonl --output sweeps/full-runs --dry-run
+sbatch --array=0-26 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+  slurm/qm9_sweep.sbatch sweeps/full.jsonl
+```
+
+Rerun a failed row by submitting just its array index. A rerun reuses
+complete training artifacts and evaluates any missing diagnostics. If budget
+checkpoints are missing, it restarts training from step zero. Existing
+checkpoints from the manifest can also be evaluated with `eval-only`. A
+configuration mismatch reports an error and calls for a separate output root.
+
+```bash
+sbatch --array=7 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+  slurm/qm9_sweep.sbatch sweeps/full.jsonl
+
+python sweep_qm9.py run sweeps/full.jsonl --row 7 --mode eval-only
+
+MPLBACKEND=Agg python aggregate_qm9.py sweeps/full.jsonl --output sweeps/full-summary
+```
+
+`results.csv` has one row per planned checkpoint and a status for missing,
+incomplete, or incompatible results. `paired_differences.csv` and
+`paired_means.csv` use only shared seeds at each size and step. Positive
+raw-minus-augmented MAE means augmentation helped. Positive
+augmented-minus-EGNN MAE is the remaining gap. The PNGs show individual seeds
+and means for primary stored-orientation MAE, companion rotated MAE, paired
+differences, and separate log-scale drift and sensitivity views. Aggregation
+requires Matplotlib. Keep the earlier 100-epoch, full-data runs in their
+original directories and use the sweep manifest for these summaries.
 
 `run.json` records the configuration, original training split row indices,
 normalization statistics, and trainable parameter count. `metrics.json` records
-validation MAE, optimizer steps, examples processed, and training time excluding
-validation and checkpoint writing. `best.pt` is selected by validation MAE.
-Compare elapsed training time alongside matched steps. The evaluator uses the
+validation MAE, optimizer steps, examples processed, and training time including
+dataset and batch loading and augmentation. Timing excludes validation,
+checkpoint writing, and diagnostics. The sweep evaluates `step_<N>.pt`; the
+trainer also maintains `best.pt` by validation MAE. The evaluator writes
+`diagnostics.jsonl` per sweep job through the runner. It uses the
 full fixed test split by default and shares the same seeded proper rotations
 across checkpoints. It reads the target from each checkpoint and reports stored
 and rotated MAE and prediction drift in that target's units. It reports the RMS

@@ -34,7 +34,7 @@ def download_dataset_qm9(datadir, dataname, splits=None, calculate_thermo=True, 
     gdb9_tar_data = join(gdb9dir, "dsgdb9nsd.xyz.tar.bz2")
 
     # Reuse valid downloads; replace empty or invalid files.
-    if not tarfile.is_tarfile(gdb9_tar_data):
+    if not os.path.exists(gdb9_tar_data) or not tarfile.is_tarfile(gdb9_tar_data):
         temporary_path = gdb9_tar_data + ".part"
 
         print(f"Downloading QM9 from {gdb9_url_data}", flush=True)

@@ -278,6 +278,36 @@ across checkpoints. It reads the target from each checkpoint and reports stored
 and rotated MAE and prediction drift in that target's units. It reports the RMS
 angle derivative across molecules and Cartesian axes in those units per radian.
 
+##### Estimated FLOP budgets
+
+The usual step and epoch runs also log `training_flops` at validation. Use the
+step-based pilot's `validation.csv` to see the accumulated estimate at the
+existing step budgets before choosing FLOP thresholds. The estimate counts two
+FLOPs per multiply-add in linear projection products for the forward pass and
+backward pass. It uses the instantiated layer widths and each batch's padded
+node and dense edge counts. Its scope excludes biases, activations, geometry,
+reductions, loss, Adam updates, augmentation, and data loading. The two raw
+arms count the same model FLOPs on the same batches.
+
+Pass `--flops` instead of `--steps` when generating the manifest. Substitute
+thresholds based on the pilot for the illustrative values below, and use a
+separate output root from the step sweep.
+
+```bash
+python sweep_qm9.py generate sweeps/flops.jsonl --output sweeps/flop-runs \
+  --flops 100000000000000 500000000000000 --dry-run
+sbatch --array=0-26 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+  slurm/qm9_sweep.sbatch sweeps/flops.jsonl
+MPLBACKEND=Agg python aggregate_qm9.py sweeps/flops.jsonl --output sweeps/flop-summary
+```
+
+For a single run use `--max-flops` and `--eval-flops`. The trainer updates
+Adam's cosine learning rate using cumulative FLOPs and saves
+`flops_<threshold>.pt` after the first update that reaches each threshold.
+Multiple thresholds reached by one update share that model state.
+`results.csv` includes the requested and actual FLOPs, overshoot, and actual
+optimizer steps. Panels and paired differences use the requested threshold.
+
 #### Acknowledgements
 The Robert Bosch GmbH is acknowledged for financial support.
 

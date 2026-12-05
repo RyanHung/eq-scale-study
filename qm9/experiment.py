@@ -1,10 +1,11 @@
 """Model construction and batch preparation shared by QM9 training and evaluation."""
 
 from dataclasses import dataclass
-from typing import Type
+from typing import Callable, Optional, Type
 
 import torch
 
+from qm9.flops import dense_linear_flops
 from qm9.models import EGNN, NonEquivGNN
 from qm9.utils import get_adj_matrix, preprocess_input
 from symmetry import center
@@ -14,11 +15,12 @@ from symmetry import center
 class ModelSpec:
     model_type: Type[torch.nn.Module]
     supports_rotation_aug: bool = False
+    flop_estimator: Optional[Callable] = None
 
 
 MODEL_REGISTRY = {
-    'egnn': ModelSpec(EGNN),
-    'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True),
+    'egnn': ModelSpec(EGNN, flop_estimator=dense_linear_flops),
+    'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True, flop_estimator=dense_linear_flops),
 }
 
 

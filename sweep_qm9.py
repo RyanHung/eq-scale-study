@@ -14,6 +14,9 @@ import sys
 import tempfile
 
 
+from qm9.flops import FLOP_ESTIMATE_VERSION
+
+
 REPO = Path(__file__).resolve().parent
 ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True)}
 MEASUREMENTS = (
@@ -55,7 +58,7 @@ def trainer_command(row):
     for key, value in config.items():
         flag = '--' + key.replace('_', '-') if key in {
             'no_cuda', 'rotation_aug', 'train_size', 'max_steps', 'eval_steps',
-            'validation_steps', 'data_dir',
+            'validation_steps', 'data_dir', 'max_flops', 'eval_flops',
         } else '--' + key
         if isinstance(value, bool):
             if value:
@@ -68,7 +71,21 @@ def trainer_command(row):
     return command
 
 
-def evaluator_command(row, steps):
+def target_field(row):
+    return 'requested_flops' if 'eval_flops' in row['config'] else 'optimizer_steps'
+
+
+def budget_targets(row):
+    config = row['config']
+    return config['eval_flops'] if 'eval_flops' in config else config['eval_steps']
+
+
+def checkpoint_path(row, target):
+    prefix = 'flops' if target_field(row) == 'requested_flops' else 'step'
+    return Path(row['output_dir']) / f'{prefix}_{target}.pt'
+
+
+def evaluator_command(row, targets):
     diagnostic = row['diagnostic']
     command = [
         sys.executable, '-u', str(REPO / 'evaluate_qm9.py'),
@@ -80,22 +97,26 @@ def evaluator_command(row, steps):
         command.extend(['--test-size', str(diagnostic['test_size'])])
     if row['config']['no_cuda']:
         command.append('--no-cuda')
-    return command + [str(Path(row['output_dir']) / f'step_{step}.pt') for step in steps]
+    return command + [str(checkpoint_path(row, target)) for target in targets]
 
 
 def generate(args):
     sizes = sorted(set(args.sizes or ([5000] if args.pilot else [1000, 5000, 20000])))
     seeds = sorted(set(args.seeds or ([1] if args.pilot else [1, 2, 3])))
-    steps = sorted(set(args.steps))
-    if min(sizes) < 1 or min(steps) < 1 or min(seeds) < 0:
-        raise ValueError('sizes and steps must be positive and seeds must be nonnegative')
+    flop_mode = args.flops is not None
+    targets = sorted(set(args.flops if flop_mode else args.steps or [2000, 10000]))
+    if flop_mode and args.validation_steps:
+        raise ValueError('--validation-steps applies to step sweeps')
+    steps = [] if flop_mode else targets
+    if min(sizes) < 1 or min(targets) < 1 or min(seeds) < 0:
+        raise ValueError('sizes and budgets must be positive and seeds must be nonnegative')
     if min(args.batch_size, args.nf, args.n_layers) < 1 or args.workers < 0:
         raise ValueError('invalid batch size, model dimensions or worker count')
     if args.test_size is not None and args.test_size < 1:
         raise ValueError('test size must be positive')
     validation = args.validation_steps
     if validation is None:
-        validation = list(range(1000, steps[-1], 1000)) if args.pilot else []
+        validation = list(range(1000, steps[-1], 1000)) if args.pilot and steps else []
     if any(step < 1 or step > steps[-1] for step in validation):
         raise ValueError('validation steps must be within the final checkpoint budget')
     validation = sorted(set(validation) - set(steps))
@@ -109,11 +130,14 @@ def generate(args):
         config = {
             'property': 'alpha', 'model': model, 'rotation_aug': augmentation,
             'seed': seed, 'train_size': size, 'batch_size': args.batch_size,
-            'max_steps': steps[-1], 'eval_steps': steps, 'validation_steps': validation,
             'lr': 5e-4, 'nf': args.nf, 'n_layers': args.n_layers, 'attention': 1,
             'node_attr': 0, 'charge_power': 2, 'weight_decay': 1e-16, 'num_workers': args.workers,
             'no_cuda': args.no_cuda, 'data_dir': data_dir, 'outf': str(root), 'exp_name': run_id,
         }
+        if flop_mode:
+            config.update(max_flops=targets[-1], eval_flops=targets)
+        else:
+            config.update(max_steps=targets[-1], eval_steps=targets, validation_steps=validation)
         row = {
             'row': number, 'run_id': run_id, 'arm': arm, 'output_dir': str(root / run_id),
             'config': config, 'split_sha256': hashes,
@@ -121,19 +145,21 @@ def generate(args):
                 'rotation_seed': args.rotation_seed, 'test_size': args.test_size, 'batch_size': args.batch_size,
             },
         }
+        if flop_mode:
+            row['flop_estimate_version'] = FLOP_ESTIMATE_VERSION
         rows.append(row)
     content = ''.join(json.dumps(row, sort_keys=True) + '\n' for row in rows)
     if args.manifest.exists() and args.manifest.read_text() != content:
         raise ValueError(f'{args.manifest} already contains a different sweep; choose a new manifest')
     write_text(args.manifest, content)
-    print(f'{len(rows)} training jobs, {len(rows) * len(steps)} checkpoint evaluations')
+    print(f'{len(rows)} training jobs, {len(rows) * len(targets)} checkpoint evaluations')
     print(f'Manifest: {args.manifest.resolve()}')
     print(f'Slurm array: 0-{len(rows) - 1}')
     if args.dry_run:
         for row in rows:
             print(f"[{row['row']}] {row['run_id']}")
             print(shlex.join(trainer_command(row)))
-            print(shlex.join(evaluator_command(row, steps)))
+            print(shlex.join(evaluator_command(row, targets)))
 
 
 def load_manifest(path):
@@ -162,7 +188,8 @@ def run_metadata(row):
     if not path.exists():
         return 'incomplete', None
     metadata = read_json(path)
-    if not config_matches(row, metadata['config']):
+    if (not config_matches(row, metadata['config']) or
+            ('flop_estimate_version' in row and metadata.get('flop_estimate_version') != row['flop_estimate_version'])):
         return 'incompatible', None
     indices = metadata['train_indices']
     if len(indices) != row['config']['train_size'] or len(set(indices)) != len(indices):
@@ -176,10 +203,11 @@ def valid_checkpoints(row, metadata):
     output = Path(row['output_dir'])
     metric_path = output / 'metrics.json'
     metrics = read_json(metric_path)['checkpoints'] if metric_path.exists() else []
-    summaries = {item['optimizer_steps']: item for item in metrics}
+    field = target_field(row)
+    summaries = {item[field]: item for item in metrics}
     valid = []
-    for step in row['config']['eval_steps']:
-        path = output / f'step_{step}.pt'
+    for step in budget_targets(row):
+        path = checkpoint_path(row, step)
         if not path.exists() or metadata is None or step not in summaries:
             continue
         try:
@@ -187,7 +215,10 @@ def valid_checkpoints(row, metadata):
         except (OSError, RuntimeError, EOFError, ValueError, pickle.UnpicklingError):
             print(f'Unreadable checkpoint: {path}', file=sys.stderr)
             continue
-        if (checkpoint['optimizer_steps'] != step
+        if (checkpoint[field] != step
+                or (field == 'requested_flops' and
+                    (checkpoint['training_flops'] < step
+                     or checkpoint.get('flop_estimate_version') != row['flop_estimate_version']))
                 or not config_matches(row, checkpoint['config'])
                 or any(checkpoint.get(key) != value for key, value in summaries[step].items() if key != 'file')
                 or any(checkpoint[key] != metadata[key] for key in
@@ -201,10 +232,14 @@ def diagnostic_matches(row, step, record):
     config = row['config']
     diagnostic = row['diagnostic']
     expected = {
-        'optimizer_steps': step, 'property': 'alpha', 'property_unit': 'bohr3',
+        target_field(row): step, 'property': 'alpha', 'property_unit': 'bohr3',
         'model': config['model'], 'rotation_aug': config['rotation_aug'], 'train_size': config['train_size'],
         'training_seed': config['seed'], 'rotation_seed': diagnostic['rotation_seed'],
     }
+    if target_field(row) == 'requested_flops':
+        if not isinstance(record.get('training_flops'), int) or record['training_flops'] < step:
+            return False
+        expected['flop_estimate_version'] = row['flop_estimate_version']
     if diagnostic['test_size'] is not None:
         expected['test_molecules'] = diagnostic['test_size']
     return all(record.get(key) == value for key, value in expected.items()) and all(
@@ -218,8 +253,8 @@ def read_diagnostics(row):
     if path.exists():
         for line in path.read_text().splitlines():
             record = json.loads(line)
-            step = record['optimizer_steps']
-            if step in records or step not in row['config']['eval_steps'] or not diagnostic_matches(row, step, record):
+            step = record[target_field(row)]
+            if step in records or step not in budget_targets(row) or not diagnostic_matches(row, step, record):
                 raise ValueError(f'incompatible diagnostics: {path}')
             records[step] = record
     return records
@@ -227,20 +262,22 @@ def read_diagnostics(row):
 
 def execute_row(row, mode):
     output = Path(row['output_dir'])
-    expected = row['config']['eval_steps']
+    expected = budget_targets(row)
+    if row.get('flop_estimate_version', FLOP_ESTIMATE_VERSION) != FLOP_ESTIMATE_VERSION:
+        raise ValueError('manifest uses a different FLOP estimate version')
     status, metadata = run_metadata(row)
     if status == 'incompatible':
         raise ValueError(f'incompatible output: {output}; choose a new output root or move the old output')
     if split_hashes(row['config']['data_dir']) != row['split_sha256']:
         raise ValueError('QM9 split files differ from the manifest fingerprints')
     valid = valid_checkpoints(row, metadata)
-    print(f"[{row['row']}] {row['run_id']}: {status}, exact checkpoints {valid}", flush=True)
+    print(f"[{row['row']}] {row['run_id']}: {status}, available checkpoints {valid}", flush=True)
     if mode != 'eval-only' and valid != expected:
         write_text(output / 'sweep_run.json', json.dumps(run_spec(row), indent=2))
         # Invalidate prior results before starting training from step zero.
         for name in ('run.json', 'run.tmp', 'metrics.json', 'metrics.tmp', 'diagnostics.jsonl',
-                     'best.pt', 'best.tmp', *(f'step_{step}.{suffix}' for step in expected
-                                              for suffix in ('pt', 'tmp'))):
+                     'best.pt', 'best.tmp', *(checkpoint_path(row, target).with_suffix(suffix).name
+                                             for target in expected for suffix in ('.pt', '.tmp'))):
             (output / name).unlink(missing_ok=True)
         subprocess.run(trainer_command(row), check=True)
         _, metadata = run_metadata(row)
@@ -253,7 +290,7 @@ def execute_row(row, mode):
         if missing:
             result = subprocess.run(evaluator_command(row, missing), check=True, text=True, stdout=subprocess.PIPE)
             evaluated = [json.loads(line) for line in result.stdout.splitlines()]
-            if [item['optimizer_steps'] for item in evaluated] != missing or any(
+            if [item[target_field(row)] for item in evaluated] != missing or any(
                 not diagnostic_matches(row, step, item) for step, item in zip(missing, evaluated)
             ):
                 raise ValueError('evaluator returned incompatible results')
@@ -263,7 +300,7 @@ def execute_row(row, mode):
         complete = valid == expected and sorted(records) == expected
     else:
         complete = mode == 'train-only' and valid == expected
-    print(f"{'complete' if complete else 'incomplete'} ({mode}), available steps: {valid}", flush=True)
+    print(f"{'complete' if complete else 'incomplete'} ({mode}), available budgets: {valid}", flush=True)
     return complete
 
 
@@ -291,7 +328,9 @@ def main():
     create.add_argument('--pilot', action='store_true')
     create.add_argument('--sizes', nargs='+', type=int)
     create.add_argument('--seeds', nargs='+', type=int)
-    create.add_argument('--steps', nargs='+', type=int, default=[2000, 10000])
+    budget = create.add_mutually_exclusive_group()
+    budget.add_argument('--steps', nargs='+', type=int, help='checkpoint steps (default: 2000 10000)')
+    budget.add_argument('--flops', nargs='+', type=int, help='estimated model training FLOP thresholds')
     create.add_argument('--validation-steps', nargs='*', type=int)
     create.add_argument('--data-dir', type=Path, default=Path('qm9/temp'))
     create.add_argument('--batch-size', type=int, default=96)

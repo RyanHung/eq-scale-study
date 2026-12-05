@@ -6,7 +6,10 @@ from pathlib import Path
 from statistics import mean
 import sys
 
-from sweep_qm9 import ARMS, MEASUREMENTS, load_manifest, read_diagnostics, read_json, run_metadata
+from sweep_qm9 import (
+    MEASUREMENTS, budget_targets, checkpoint_path, load_manifest, read_diagnostics,
+    read_json, run_metadata, target_field,
+)
 
 
 LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations'}
@@ -33,12 +36,15 @@ def write_csv(path, rows, fields):
 
 def collect(manifest, include_diagnostics=True):
     first = manifest[0]
+    budget_field = target_field(first)
     shared = ('property', 'batch_size', 'max_steps', 'eval_steps', 'validation_steps',
+              'max_flops', 'eval_flops',
               'lr', 'nf', 'n_layers', 'attention', 'node_attr', 'charge_power', 'weight_decay',
               'num_workers', 'no_cuda')
     for row in manifest:
         if (row['split_sha256'] != first['split_sha256'] or row['diagnostic'] != first['diagnostic']
-                or any(row['config'][key] != first['config'][key] for key in shared)):
+                or row.get('flop_estimate_version') != first.get('flop_estimate_version')
+                or any(row['config'].get(key) != first['config'].get(key) for key in shared)):
             raise ValueError('manifest mixes incompatible sweep settings')
     results, history = [], []
     subsets = {}
@@ -64,26 +70,35 @@ def collect(manifest, include_diagnostics=True):
                     records = read_diagnostics(row)
                 if metric_path.is_file():
                     metrics = read_json(metric_path)
-                    checkpoints = {item['optimizer_steps']: item for item in metrics['checkpoints']}
+                    checkpoints = {item[budget_field]: item for item in metrics['checkpoints']}
                     history.extend({**base, **item, 'parameter_count': metadata['parameter_count']}
                                    for item in metrics['validation_history'])
         except (OSError, KeyError, ValueError) as error:
             print(f"{row['run_id']}: incompatible artifacts ({error})", file=sys.stderr)
             status, metadata, checkpoints, records = 'incompatible', None, {}, {}
 
-        for step in config['eval_steps']:
-            result = {**base, 'optimizer_steps': step, 'status': status}
-            checkpoint = checkpoints.get(step)
-            path = output / f'step_{step}.pt'
+        for target in budget_targets(row):
+            result = {**base, budget_field: target, 'status': status}
+            checkpoint = checkpoints.get(target)
+            path = checkpoint_path(row, target)
             if status == 'trained':
                 result['status'] = 'checkpoint_missing'
                 if checkpoint and path.is_file() and path.stat().st_size:
                     result.update({key: checkpoint[key] for key in RUN_METRICS if key != 'parameter_count'})
+                    result['optimizer_steps'] = checkpoint['optimizer_steps']
+                    if 'training_flops' in checkpoint:
+                        result['training_flops'] = checkpoint['training_flops']
+                        if budget_field == 'requested_flops':
+                            result['flop_overshoot'] = checkpoint['training_flops'] - target
+                            result['flop_estimate_version'] = row['flop_estimate_version']
                     result['parameter_count'] = metadata['parameter_count']
                     result['status'] = 'diagnostics_missing'
-                    record = records.get(step)
+                    record = records.get(target)
                     if record:
-                        if any(record[key] != result[key] for key in RUN_METRICS):
+                        checked = (*RUN_METRICS, 'optimizer_steps', 'training_flops') if (
+                            budget_field == 'requested_flops' or 'training_flops' in record
+                        ) else (*RUN_METRICS, 'optimizer_steps')
+                        if any(record.get(key) != result.get(key) for key in checked):
                             result['status'] = 'incompatible'
                         else:
                             result.update({key: record[key] for key in MEASUREMENTS})
@@ -97,50 +112,50 @@ def collect(manifest, include_diagnostics=True):
     return results, history
 
 
-def paired_differences(results):
+def paired_differences(results, budget_field):
     by_pair = {}
     for row in results:
         if row['status'] == 'complete':
-            key = (row['train_size'], row['training_seed'], row['optimizer_steps'])
+            key = (row['train_size'], row['training_seed'], row[budget_field])
             by_pair.setdefault(key, {})[row['arm']] = row
     pairs = []
-    for (size, seed, step), arms in sorted(by_pair.items()):
+    for (size, seed, target), arms in sorted(by_pair.items()):
         for name, (left, right) in COMPARISONS.items():
             if left in arms and right in arms:
                 pairs.append({
                     'comparison': name, 'train_size': size, 'training_seed': seed,
-                    'optimizer_steps': step,
+                    budget_field: target,
                     **{metric: arms[left][metric] - arms[right][metric] for metric in
                        ('stored_mae_bohr3', 'rotated_mae_bohr3')},
                 })
     return pairs
 
 
-def pair_means(pairs):
+def pair_means(pairs, budget_field):
     groups = {}
     for row in pairs:
-        key = (row['comparison'], row['train_size'], row['optimizer_steps'])
+        key = (row['comparison'], row['train_size'], row[budget_field])
         groups.setdefault(key, []).append(row)
     return [
-        {'comparison': name, 'train_size': size, 'optimizer_steps': step, 'pair_count': len(rows),
+        {'comparison': name, 'train_size': size, budget_field: target, 'pair_count': len(rows),
          **{metric: mean(row[metric] for row in rows) for metric in ('stored_mae_bohr3', 'rotated_mae_bohr3')}}
-        for (name, size, step), rows in sorted(groups.items())
+        for (name, size, target), rows in sorted(groups.items())
     ]
 
 
-def panels(output, rows, sizes, steps, metric, filename, ylabel, labels, group_key, log=False):
+def panels(output, rows, sizes, targets, metric, filename, ylabel, labels, group_key, budget_field, log=False):
     import matplotlib.pyplot as plt
 
-    figure, axes = plt.subplots(1, len(steps), figsize=(5 * len(steps), 4.6), sharey=True, squeeze=False)
+    figure, axes = plt.subplots(1, len(targets), figsize=(5 * len(targets), 4.6), sharey=True, squeeze=False)
     positive = [row[metric] for row in rows if row[metric] > 0]
     floor = min(positive) / 3 if positive else 1e-12
-    for axis, step in zip(axes[0], steps):
+    for axis, target in zip(axes[0], targets):
         for index, (group, label) in enumerate(labels.items()):
             color = f'C{index}'
             x, averages = [], []
             for size in sizes:
                 values = [row[metric] for row in rows if row[group_key] == group
-                          and row['optimizer_steps'] == step and row['train_size'] == size]
+                          and row[budget_field] == target and row['train_size'] == size]
                 if values:
                     axis.scatter([size] * len(values),
                                  [floor if log and value == 0 else value for value in values],
@@ -149,7 +164,8 @@ def panels(output, rows, sizes, steps, metric, filename, ylabel, labels, group_k
                 average = mean(values) if values else float('nan')
                 averages.append(floor if log and average == 0 else average)
             axis.plot(x, averages, 'o-', color=color, label=label, markersize=5)
-        axis.set_title(f'{step:,} optimizer steps')
+        unit = 'estimated training FLOPs' if budget_field == 'requested_flops' else 'optimizer steps'
+        axis.set_title(f'{target:,} {unit}')
         axis.set_xlabel('Unique training molecules')
         axis.set_xscale('log')
         axis.set_xticks(sizes, [f'{size:,}' for size in sizes])
@@ -170,20 +186,22 @@ def panels(output, rows, sizes, steps, metric, filename, ylabel, labels, group_k
     plt.close(figure)
 
 
-def validation_plot(output, history):
+def validation_plot(output, history, budget_field):
     import matplotlib.pyplot as plt
 
     groups = {}
     for row in history:
         groups.setdefault((row['arm'], row['train_size'], row['training_seed']), []).append(row)
     figure, axes = plt.subplots(1, 2, figsize=(10, 4), sharey=True)
+    x_budget = 'training_flops' if budget_field == 'requested_flops' else 'optimizer_steps'
     for (arm, size, seed), rows in sorted(groups.items()):
         rows.sort(key=lambda row: row['optimizer_steps'])
         label = f'{LABELS[arm]}, n={size:,}, seed={seed}'
-        for axis, x in zip(axes, ('optimizer_steps', 'training_seconds')):
+        for axis, x in zip(axes, (x_budget, 'training_seconds')):
             axis.plot([row[x] for row in rows], [row['validation_mae'] for row in rows], 'o-', label=label)
             axis.grid(axis='y', alpha=0.25)
-    axes[0].set(xlabel='Optimizer steps', ylabel='Validation MAE (bohr³)')
+    axes[0].set(xlabel='Estimated training FLOPs' if x_budget == 'training_flops' else 'Optimizer steps',
+                ylabel='Validation MAE (bohr³)')
     axes[1].set_xlabel('Cumulative training time (seconds)')
     if len(groups) <= 6:
         axes[1].legend()
@@ -193,37 +211,39 @@ def validation_plot(output, history):
 
 
 def aggregate(manifest, output, validation_only):
+    budget_field = target_field(manifest[0])
     results, history = collect(manifest, include_diagnostics=not validation_only)
     output.mkdir(parents=True, exist_ok=True)
-    write_csv(output / 'validation.csv', history, (*BASE_FIELDS, 'epoch', *RUN_METRICS))
+    write_csv(output / 'validation.csv', history, (*BASE_FIELDS, 'epoch', 'training_flops', *RUN_METRICS))
     if history:
-        validation_plot(output, history)
+        validation_plot(output, history, budget_field)
     if validation_only:
         print(f'{len(history)} validation observations in {output}')
         return
 
-    pairs = paired_differences(results)
-    write_csv(output / 'results.csv', results, (*BASE_FIELDS, 'status', *MEASUREMENTS))
-    pair_fields = ('comparison', 'train_size', 'optimizer_steps', 'stored_mae_bohr3', 'rotated_mae_bohr3')
+    pairs = paired_differences(results, budget_field)
+    flop_fields = ('requested_flops', 'flop_overshoot', 'flop_estimate_version') if budget_field == 'requested_flops' else ()
+    write_csv(output / 'results.csv', results, (*BASE_FIELDS, *flop_fields, 'training_flops', 'status', *MEASUREMENTS))
+    pair_fields = ('comparison', 'train_size', budget_field, 'stored_mae_bohr3', 'rotated_mae_bohr3')
     write_csv(output / 'paired_differences.csv', pairs, (*pair_fields, 'training_seed'))
-    write_csv(output / 'paired_means.csv', pair_means(pairs), (*pair_fields, 'pair_count'))
+    write_csv(output / 'paired_means.csv', pair_means(pairs, budget_field), (*pair_fields, 'pair_count'))
 
     sizes = sorted({row['train_size'] for row in results})
-    steps = sorted({row['optimizer_steps'] for row in results})
+    targets = sorted({row[budget_field] for row in results})
     complete = [row for row in results if row['status'] == 'complete']
     if complete:
         for metric, (filename, label, log) in OUTCOMES.items():
-            panels(output, complete, sizes, steps, metric, filename, label, LABELS, 'arm', log)
+            panels(output, complete, sizes, targets, metric, filename, label, LABELS, 'arm', budget_field, log)
     if pairs:
         for metric, filename, label in (
             ('stored_mae_bohr3', 'paired_stored_mae', 'Paired stored MAE difference (bohr³)'),
             ('rotated_mae_bohr3', 'paired_rotated_mae', 'Paired rotated MAE difference (bohr³)'),
         ):
-            panels(output, pairs, sizes, steps, metric, filename, label, PAIR_LABELS, 'comparison')
+            panels(output, pairs, sizes, targets, metric, filename, label, PAIR_LABELS, 'comparison', budget_field)
 
     for row in results:
         if row['status'] != 'complete':
-            print(f"{row['run_id']} step {row['optimizer_steps']}: {row['status']}")
+            print(f"{row['run_id']} {budget_field}={row[budget_field]}: {row['status']}")
     print(f'{len(complete)}/{len(results)} checkpoint results, {len(pairs)} paired differences in {output}')
 
 

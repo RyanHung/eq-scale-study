@@ -1,5 +1,7 @@
 import argparse
+from itertools import count
 import json
+import math
 from pathlib import Path
 from time import perf_counter
 
@@ -8,6 +10,7 @@ from torch import nn, optim
 
 from qm9.dataset import QM9_PROPERTY_UNITS, retrieve_dataloaders
 from qm9.experiment import MODEL_REGISTRY, build_model, prepare_batch
+from qm9.flops import FLOP_ESTIMATE_VERSION
 from qm9.utils import compute_mean_mad
 from symmetry import random_rotate
 
@@ -42,8 +45,11 @@ def parse_args():
     parser.add_argument('--model', choices=MODEL_REGISTRY, default='egnn')
     parser.add_argument('--rotation-aug', action='store_true')
     parser.add_argument('--train-size', type=int, help='seeded subset size, defaults to the full training split')
-    parser.add_argument('--max-steps', type=int, help='optimizer-step budget and cosine schedule horizon')
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument('--max-steps', type=int, help='optimizer-step budget and cosine schedule horizon')
+    budget.add_argument('--max-flops', type=int, help='estimated training FLOP budget and cosine schedule horizon')
     parser.add_argument('--eval-steps', type=int, nargs='+', default=[], help='steps to validate and save')
+    parser.add_argument('--eval-flops', type=int, nargs='+', default=[], help='FLOP thresholds to validate and save')
     parser.add_argument('--validation-steps', type=int, nargs='+', default=[],
                         help='extra steps to validate without saving a budget checkpoint')
     args = parser.parse_args()
@@ -54,6 +60,12 @@ def parse_args():
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:
         parser.error('--max-steps must be positive')
+    if args.max_flops is not None and (args.max_flops < 1 or model_spec.flop_estimator is None):
+        parser.error('--max-flops requires a positive budget and a model with a FLOP estimator')
+    if args.eval_flops and (args.max_flops is None or any(
+        target < 1 or target > args.max_flops for target in args.eval_flops
+    )):
+        parser.error('--eval-flops requires --max-flops and thresholds within that budget')
     requested_steps = args.eval_steps + args.validation_steps
     if requested_steps and (args.max_steps is None or any(
         step < 1 or step > args.max_steps for step in requested_steps
@@ -92,7 +104,11 @@ def main():
     print(f'{args.model} on {device} | {parameter_count:,} trainable parameters | {len(train):,} training molecules')
 
     optimizer = optim.Adam(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, args.max_steps or args.epochs)
+    step_mode = args.max_steps is not None
+    flop_mode = args.max_flops is not None
+    scheduler = None if flop_mode else optim.lr_scheduler.CosineAnnealingLR(optimizer, args.max_steps or args.epochs)
+    estimator = MODEL_REGISTRY[args.model].flop_estimator
+    batch_flops = estimator(model) if estimator else None
     rotation_generator = torch.Generator().manual_seed(args.seed + 2)
     loss_fn = nn.L1Loss()
     output = Path(args.outf) / args.exp_name
@@ -104,33 +120,40 @@ def main():
         'parameter_count': parameter_count, 'in_node_nf': in_node_nf,
         'species': train.dataset.included_species.tolist(),
     }
+    if batch_flops:
+        metadata['flop_estimate_version'] = FLOP_ESTIMATE_VERSION
     save_artifact(output / 'run.json', lambda path: path.write_text(json.dumps(metadata, indent=2)))
     results = {'checkpoints': [], 'validation_history': [], 'best_validation': None}
-    step = examples = 0
+    step = examples = cumulative_flops = 0
 
-    def validate(epoch, save_step):
+    def validate(epoch, save_step=False, flop_targets=()):
         val_mae = evaluate(model, loaders['valid'], args, charge_scale, device, mean, scale)
         metrics = {
             'epoch': epoch, 'optimizer_steps': step, 'examples_processed': examples,
             'training_seconds': training_seconds, 'validation_mae': val_mae,
         }
+        if batch_flops:
+            metrics['training_flops'] = cumulative_flops
+        if flop_targets:
+            metrics['reached_flop_targets'] = flop_targets
         print(json.dumps({
             'model': args.model, 'rotation_aug': args.rotation_aug, 'training_seed': args.seed,
             'train_size': len(train), 'parameter_count': parameter_count, **metrics,
         }), flush=True)
         results['validation_history'].append(metrics)
         checkpoint = {**metadata, **metrics, 'model_state': model.state_dict()}
-        if save_step:
-            path = f'step_{step}.pt'
-            save_artifact(output / path, lambda temporary: torch.save(checkpoint, temporary))
-            results['checkpoints'].append({**metrics, 'file': path})
+        budgets = [(f'step_{step}.pt', {})] if save_step else []
+        budgets.extend((f'flops_{target}.pt', {'requested_flops': target}) for target in flop_targets)
+        for path, budget_metadata in budgets:
+            save_artifact(output / path, lambda temporary: torch.save({**checkpoint, **budget_metadata}, temporary))
+            results['checkpoints'].append({**metrics, **budget_metadata, 'file': path})
         best = results['best_validation']
         if best is None or val_mae < best['validation_mae']:
             save_artifact(output / 'best.pt', lambda temporary: torch.save(checkpoint, temporary))
             results['best_validation'] = {**metrics, 'file': 'best.pt'}
         save_artifact(output / 'metrics.json', lambda path: path.write_text(json.dumps(results, indent=2)))
 
-    step_mode = args.max_steps is not None
+    pending_flops = sorted({*args.eval_flops, args.max_flops}) if flop_mode else []
     if step_mode:
         checkpoint_steps = {*args.eval_steps, args.max_steps}
         validation_steps = checkpoint_steps.union(args.validation_steps)
@@ -138,10 +161,13 @@ def main():
     else:
         epochs = args.epochs
 
-    for epoch in range(1, epochs + 1):
+    for epoch in count(1) if flop_mode else range(1, epochs + 1):
         model.train()
         started = perf_counter()
         for batch_idx, data in enumerate(loaders['train']):
+            batch_cost = batch_flops(data) if batch_flops else 0
+            if flop_mode and batch_cost <= 0:
+                raise ValueError('FLOP estimator must return a positive count for each training batch')
             positions, inputs, labels = prepare_batch(data, args, charge_scale, device)
             if args.rotation_aug:
                 positions = random_rotate(positions, reflections=False, generator=rotation_generator)
@@ -152,33 +178,44 @@ def main():
             optimizer.step()
             step += 1
             examples += len(labels)
+            cumulative_flops += batch_cost
             if step_mode:
                 scheduler.step()
+            elif flop_mode:
+                progress = min(cumulative_flops / args.max_flops, 1.0)
+                for group in optimizer.param_groups:
+                    group['lr'] = args.lr * (1 + math.cos(math.pi * progress)) / 2
+            crossed = []
+            while pending_flops and cumulative_flops >= pending_flops[0]:
+                crossed.append(pending_flops.pop(0))
             if batch_idx % args.log_interval == 0:
                 print(f'Epoch {epoch} | step {step} | training loss {loss.item():.4f}', flush=True)
-            if step_mode and step in validation_steps:
+            step_validation = step_mode and step in validation_steps
+            if step_validation or crossed:
                 if device.type == 'cuda':
                     torch.cuda.synchronize(device)
                 training_seconds += perf_counter() - started
-                validate(epoch, save_step=step in checkpoint_steps)
-                if step == args.max_steps:
+                validate(epoch, save_step=step_validation and step in checkpoint_steps, flop_targets=crossed)
+                if step == args.max_steps or (flop_mode and not pending_flops):
                     break
                 model.train()
                 started = perf_counter()
 
-        if not step_mode:
+        if not step_mode and not flop_mode:
             scheduler.step()
             if device.type == 'cuda':
                 torch.cuda.synchronize(device)
             training_seconds += perf_counter() - started
             if (epoch - 1) % args.test_interval == 0 or epoch == epochs:
                 validate(epoch, save_step=epoch == epochs)
-        elif step < args.max_steps:
+        elif step == args.max_steps or (flop_mode and not pending_flops):
+            break
+        else:
             if device.type == 'cuda':
                 torch.cuda.synchronize(device)
             training_seconds += perf_counter() - started
 
-    if not step_mode:
+    if not step_mode and not flop_mode:
         best = torch.load(output / 'best.pt', map_location=device, weights_only=True)
         model.load_state_dict(best['model_state'])
         results['selected_test_mae'] = evaluate(model, loaders['test'], args, charge_scale, device, mean, scale)

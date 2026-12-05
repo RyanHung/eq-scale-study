@@ -58,6 +58,8 @@ def evaluate_checkpoint(checkpoint, loader, charge_scale, device, rotation_seed)
         'property': config.property, 'property_unit': unit,
         'train_size': len(checkpoint['train_indices']), 'training_seed': config.seed,
         'optimizer_steps': checkpoint['optimizer_steps'],
+        **{key: checkpoint[key] for key in ('requested_flops', 'training_flops', 'flop_estimate_version')
+           if key in checkpoint},
         'examples_processed': checkpoint['examples_processed'],
         'training_seconds': checkpoint['training_seconds'],
         'parameter_count': checkpoint['parameter_count'],

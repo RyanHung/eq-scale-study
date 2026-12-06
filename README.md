@@ -201,14 +201,21 @@ masked-sum readout. `--n_heads` (default 8) sets their attention heads, and
 point in one multivector channel, with `--nf / 8` hidden multivector channels
 and `--nf` scalar channels. Padded atoms are masked out of attention in both.
 
-GATr needs its package, which is not on PyPI, and `xformers` on CUDA. Install
-both into the QM9 environment on the cluster. GATr pins `numpy<1.25`:
+GATr needs its package, which is not on PyPI. Install it without its pinned
+dependencies (`numpy<1.25`, a git commit of `opt_einsum`, and `xformers`):
 
 ```bash
-pip install xformers   # choose the build matching your torch and CUDA versions
-pip install "git+https://github.com/Qualcomm-AI-research/geometric-algebra-transformer"
-python -c "from gatr import GATr; print('GATr ok')"
+pip install einops opt_einsum
+pip install --no-deps "git+https://github.com/Qualcomm-AI-research/geometric-algebra-transformer"
+python -c "from qm9.transformers import GATrQM9; GATrQM9(15, 0, 32, n_layers=1, n_heads=4); print('GATr ok')"
 ```
+
+xformers is optional. GATr imports two xformers names when it loads but calls
+xformers only for xformers mask objects. `GATrQM9` passes a torch mask, so
+attention runs through PyTorch. When xformers is missing, or a newer release
+does not export those names, `GATrQM9` supplies placeholders before importing
+GATr. Check GATr through `qm9.transformers` as above: a bare `import gatr` can
+still fail with a newer xformers installed.
 
 The default target is `alpha`. All six arms also accept `mu`, `r2`, `homo`,
 `lumo`, `gap`, `zpve`, `U0`, `U`, `H`, `G`, `Cv`, `A`, `B`, and `C`

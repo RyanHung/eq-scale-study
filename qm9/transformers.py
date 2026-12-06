@@ -79,6 +79,40 @@ class RawTransformer(nn.Module):
         return _pool(self.node_dec, self.graph_dec, self.norm(h), node_mask)
 
 
+def _provide_xformers_names():
+    """Let GATr import without a compatible xformers.
+
+    GATr imports ``AttentionBias`` and ``memory_efficient_attention`` from
+    ``xformers.ops`` when it loads, but it calls xformers only for xformers mask
+    objects. ``GATrQM9`` passes a torch tensor mask, so GATr uses
+    ``torch.nn.functional.scaled_dot_product_attention``. Recent xformers releases
+    no longer export ``AttentionBias`` there, and xformers may not install at all.
+    In either case, add placeholders for the missing names.
+    """
+    import sys
+    import types
+
+    try:
+        import xformers.ops as ops
+    except ImportError:
+        package = sys.modules.get('xformers') or types.ModuleType('xformers')
+        ops = types.ModuleType('xformers.ops')
+        package.ops = ops
+        sys.modules['xformers'] = package
+        sys.modules['xformers.ops'] = ops
+    if not hasattr(ops, 'AttentionBias'):
+        try:
+            from xformers.ops.fmha.attn_bias import AttentionBias
+        except ImportError:
+            class AttentionBias:
+                """Placeholder: no mask is ever an instance, so GATr uses torch attention."""
+        ops.AttentionBias = AttentionBias
+    if not hasattr(ops, 'memory_efficient_attention'):
+        def memory_efficient_attention(*args, **kwargs):
+            raise RuntimeError('xformers attention is unavailable; GATrQM9 uses torch attention')
+        ops.memory_efficient_attention = memory_efficient_attention
+
+
 class GATrQM9(nn.Module):
     """E(3)-equivariant Geometric Algebra Transformer (Brehmer et al., 2023) for QM9.
 
@@ -93,6 +127,7 @@ class GATrQM9(nn.Module):
     def __init__(self, in_node_nf, in_edge_nf, hidden_nf, device='cpu', n_layers=4, n_heads=8,
                  act_fn=nn.SiLU(), **unused):
         super().__init__()
+        _provide_xformers_names()
         try:
             from gatr import GATr, MLPConfig, SelfAttentionConfig
         except ImportError as error:

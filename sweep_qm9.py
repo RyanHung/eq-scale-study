@@ -18,7 +18,10 @@ from qm9.flops import FLOP_ESTIMATE_VERSION
 
 
 REPO = Path(__file__).resolve().parent
-ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True)}
+ARMS = {
+    'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True),
+    'transformer': ('transformer', False), 'transformer_aug': ('transformer', True), 'gatr': ('gatr', False),
+}
 MEASUREMENTS = (
     'validation_mae', 'training_seconds', 'examples_processed', 'parameter_count',
     'stored_mae_bohr3', 'rotated_mae_bohr3', 'rms_drift_bohr3',
@@ -101,7 +104,7 @@ def evaluator_command(row, targets):
 
 
 def generate(args):
-    sizes = sorted(set(args.sizes or ([5000] if args.pilot else [1000, 5000, 20000])))
+    sizes = sorted(set(args.sizes or ([5000] if args.pilot else [1000, 5000, 20000, 100000])))
     seeds = sorted(set(args.seeds or ([1] if args.pilot else [1, 2, 3])))
     flop_mode = args.flops is not None
     targets = sorted(set(args.flops if flop_mode else args.steps or [2000, 10000]))
@@ -110,7 +113,7 @@ def generate(args):
     steps = [] if flop_mode else targets
     if min(sizes) < 1 or min(targets) < 1 or min(seeds) < 0:
         raise ValueError('sizes and budgets must be positive and seeds must be nonnegative')
-    if min(args.batch_size, args.nf, args.n_layers) < 1 or args.workers < 0:
+    if min(args.batch_size, args.nf, args.n_layers, args.n_heads) < 1 or args.workers < 0:
         raise ValueError('invalid batch size, model dimensions or worker count')
     if args.test_size is not None and args.test_size < 1:
         raise ValueError('test size must be positive')
@@ -124,13 +127,14 @@ def generate(args):
     hashes = split_hashes(data_dir)
     root = args.output.resolve()
     rows = []
-    for number, (seed, size, arm) in enumerate(itertools.product(seeds, sizes, ARMS)):
+    arms = [arm for arm in ARMS if arm in set(args.arms)]
+    for number, (seed, size, arm) in enumerate(itertools.product(seeds, sizes, arms)):
         model, augmentation = ARMS[arm]
         run_id = f'alpha_{arm}_n{size}_s{seed}'
         config = {
             'property': 'alpha', 'model': model, 'rotation_aug': augmentation,
             'seed': seed, 'train_size': size, 'batch_size': args.batch_size,
-            'lr': 5e-4, 'nf': args.nf, 'n_layers': args.n_layers, 'attention': 1,
+            'lr': 5e-4, 'nf': args.nf, 'n_layers': args.n_layers, 'n_heads': args.n_heads, 'attention': 1,
             'node_attr': 0, 'charge_power': 2, 'weight_decay': 1e-16, 'num_workers': args.workers,
             'no_cuda': args.no_cuda, 'data_dir': data_dir, 'outf': str(root), 'exp_name': run_id,
         }
@@ -337,6 +341,9 @@ def main():
     create.add_argument('--workers', type=int, default=2)
     create.add_argument('--nf', type=int, default=128)
     create.add_argument('--n-layers', type=int, default=7)
+    create.add_argument('--n-heads', type=int, default=8, help='attention heads for transformer and gatr arms')
+    create.add_argument('--arms', nargs='+', choices=ARMS, default=list(ARMS),
+                        help='model arms to include (default: all)')
     create.add_argument('--rotation-seed', type=int, default=2026)
     create.add_argument('--test-size', type=int, help='limit test molecules for a smoke test')
     create.add_argument('--no-cuda', action='store_true')

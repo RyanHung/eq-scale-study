@@ -12,9 +12,20 @@ from sweep_qm9 import (
 )
 
 
-LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations'}
-COMPARISONS = {'raw_minus_aug': ('raw', 'aug'), 'aug_minus_egnn': ('aug', 'egnn')}
-PAIR_LABELS = {'raw_minus_aug': 'Raw − augmented', 'aug_minus_egnn': 'Augmented − EGNN'}
+LABELS = {
+    'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations',
+    'transformer': 'Raw transformer', 'transformer_aug': 'Raw transformer + rotations', 'gatr': 'GATr',
+}
+COMPARISONS = {
+    'raw_minus_aug': ('raw', 'aug'), 'aug_minus_egnn': ('aug', 'egnn'),
+    'transformer_minus_aug': ('transformer', 'transformer_aug'),
+    'transformer_aug_minus_gatr': ('transformer_aug', 'gatr'),
+}
+PAIR_LABELS = {
+    'raw_minus_aug': 'Raw GNN − augmented', 'aug_minus_egnn': 'Augmented GNN − EGNN',
+    'transformer_minus_aug': 'Raw transformer − augmented',
+    'transformer_aug_minus_gatr': 'Augmented transformer − GATr',
+}
 OUTCOMES = {
     'stored_mae_bohr3': ('stored_mae', 'Stored-orientation test MAE (primary, bohr³)', False),
     'rotated_mae_bohr3': ('rotated_mae', 'Rotated test MAE (bohr³)', False),
@@ -39,7 +50,7 @@ def collect(manifest, include_diagnostics=True):
     budget_field = target_field(first)
     shared = ('property', 'batch_size', 'max_steps', 'eval_steps', 'validation_steps',
               'max_flops', 'eval_flops',
-              'lr', 'nf', 'n_layers', 'attention', 'node_attr', 'charge_power', 'weight_decay',
+              'lr', 'nf', 'n_layers', 'n_heads', 'attention', 'node_attr', 'charge_power', 'weight_decay',
               'num_workers', 'no_cuda')
     for row in manifest:
         if (row['split_sha256'] != first['split_sha256'] or row['diagnostic'] != first['diagnostic']
@@ -147,6 +158,8 @@ def panels(output, rows, sizes, targets, metric, filename, ylabel, labels, group
     import matplotlib.pyplot as plt
 
     figure, axes = plt.subplots(1, len(targets), figsize=(5 * len(targets), 4.6), sharey=True, squeeze=False)
+    present = {row[group_key] for row in rows}
+    labels = {group: label for group, label in labels.items() if group in present}
     positive = [row[metric] for row in rows if row[metric] > 0]
     floor = min(positive) / 3 if positive else 1e-12
     for axis, target in zip(axes[0], targets):

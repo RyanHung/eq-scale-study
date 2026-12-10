@@ -5,8 +5,9 @@ from typing import Callable, Optional, Type
 
 import torch
 
-from qm9.flops import dense_linear_flops
+from qm9.flops import dense_linear_flops, painn_linear_flops
 from qm9.models import EGNN, NonEquivGNN
+from qm9.painn import PaiNNQM9
 from qm9.utils import get_adj_matrix, preprocess_input
 from symmetry import center
 
@@ -21,11 +22,14 @@ class ModelSpec:
 MODEL_REGISTRY = {
     'egnn': ModelSpec(EGNN, flop_estimator=dense_linear_flops),
     'raw': ModelSpec(NonEquivGNN, supports_rotation_aug=True, flop_estimator=dense_linear_flops),
+    'painn': ModelSpec(PaiNNQM9, flop_estimator=painn_linear_flops),
 }
 
 
 def build_model(config, in_node_nf, device):
     model_type = MODEL_REGISTRY[config.model].model_type
+    if config.model == 'painn':
+        return model_type(hidden_nf=config.nf, n_layers=config.n_layers, device=device)
     return model_type(
         in_node_nf=in_node_nf, in_edge_nf=0, hidden_nf=config.nf, device=device,
         n_layers=config.n_layers, attention=config.attention, node_attr=config.node_attr,
@@ -36,6 +40,20 @@ def prepare_batch(data, config, charge_scale, device):
     atom_mask = data['atom_mask'].to(device)
     positions = center(data['positions'].to(device, torch.float32), atom_mask)
     batch_size, n_nodes = atom_mask.shape
+    if config.model == 'painn':
+        # Pack only real atoms. The collator's edge mask excludes self-edges and padding.
+        mask = data['atom_mask']
+        molecule_ids, atom_slots = mask.nonzero(as_tuple=True)
+        packed = mask.flatten().long().cumsum(0).view_as(mask) - 1
+        graph, receiver, sender = data['edge_mask'].view(batch_size, n_nodes, n_nodes).nonzero(as_tuple=True)
+        inputs = {
+            'atom_indices': (molecule_ids * n_nodes + atom_slots).to(device),
+            'atomic_numbers': data['charges'][mask].to(device, torch.long),
+            'molecule_ids': molecule_ids.to(device),
+            'edges': (packed[graph, receiver].to(device), packed[graph, sender].to(device)),
+            'batch_size': batch_size,
+        }
+        return positions, inputs, data[config.property].to(device, torch.float32)
     nodes = preprocess_input(
         data['one_hot'].to(device, torch.float32), data['charges'].to(device, torch.float32),
         config.charge_power, charge_scale, device,

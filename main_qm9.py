@@ -165,12 +165,12 @@ def main():
         model.train()
         started = perf_counter()
         for batch_idx, data in enumerate(loaders['train']):
-            batch_cost = batch_flops(data) if batch_flops else 0
-            if flop_mode and batch_cost <= 0:
-                raise ValueError('FLOP estimator must return a positive count for each training batch')
             positions, inputs, labels = prepare_batch(data, args, charge_scale, device)
             if args.rotation_aug:
                 positions = random_rotate(positions, reflections=False, generator=rotation_generator)
+            batch_cost = batch_flops(data, positions, inputs) if batch_flops else 0
+            if flop_mode and batch_cost <= 0:
+                raise ValueError('FLOP estimator must return a positive count for each training batch')
             optimizer.zero_grad()
             prediction = model(x=positions.flatten(0, 1), **inputs)
             loss = loss_fn(prediction, (labels - mean) / scale)

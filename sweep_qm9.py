@@ -18,7 +18,8 @@ from qm9.flops import FLOP_ESTIMATE_VERSION
 
 
 REPO = Path(__file__).resolve().parent
-ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True)}
+DEFAULT_ARMS = ('egnn', 'raw', 'aug')
+ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True), 'painn': ('painn', False)}
 MEASUREMENTS = (
     'validation_mae', 'training_seconds', 'examples_processed', 'parameter_count',
     'stored_mae_bohr3', 'rotated_mae_bohr3', 'rms_drift_bohr3',
@@ -104,6 +105,7 @@ def generate(args):
     sizes = sorted(set(args.sizes or ([5000] if args.pilot else [1000, 5000, 20000])))
     seeds = sorted(set(args.seeds or ([1] if args.pilot else [1, 2, 3])))
     flop_mode = args.flops is not None
+    arms = [arm for arm in ARMS if arm in args.arms]
     targets = sorted(set(args.flops if flop_mode else args.steps or [2000, 10000]))
     if flop_mode and args.validation_steps:
         raise ValueError('--validation-steps applies to step sweeps')
@@ -124,7 +126,7 @@ def generate(args):
     hashes = split_hashes(data_dir)
     root = args.output.resolve()
     rows = []
-    for number, (seed, size, arm) in enumerate(itertools.product(seeds, sizes, ARMS)):
+    for number, (seed, size, arm) in enumerate(itertools.product(seeds, sizes, arms)):
         model, augmentation = ARMS[arm]
         run_id = f'alpha_{arm}_n{size}_s{seed}'
         config = {
@@ -328,6 +330,8 @@ def main():
     create.add_argument('--pilot', action='store_true')
     create.add_argument('--sizes', nargs='+', type=int)
     create.add_argument('--seeds', nargs='+', type=int)
+    create.add_argument('--arms', nargs='+', choices=ARMS, default=DEFAULT_ARMS,
+                        help='model arms to include (default: egnn raw aug)')
     budget = create.add_mutually_exclusive_group()
     budget.add_argument('--steps', nargs='+', type=int, help='checkpoint steps (default: 2000 10000)')
     budget.add_argument('--flops', nargs='+', type=int, help='estimated model training FLOP thresholds')

@@ -12,9 +12,11 @@ from sweep_qm9 import (
 )
 
 
-LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations'}
-COMPARISONS = {'raw_minus_aug': ('raw', 'aug'), 'aug_minus_egnn': ('aug', 'egnn')}
-PAIR_LABELS = {'raw_minus_aug': 'Raw − augmented', 'aug_minus_egnn': 'Augmented − EGNN'}
+LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations', 'painn': 'PaiNN'}
+COMPARISONS = {'raw_minus_aug': ('raw', 'aug'), 'aug_minus_egnn': ('aug', 'egnn'),
+               'painn_minus_egnn': ('painn', 'egnn')}
+PAIR_LABELS = {'raw_minus_aug': 'Raw − augmented', 'aug_minus_egnn': 'Augmented − EGNN',
+               'painn_minus_egnn': 'PaiNN − EGNN'}
 OUTCOMES = {
     'stored_mae_bohr3': ('stored_mae', 'Stored-orientation test MAE (primary, bohr³)', False),
     'rotated_mae_bohr3': ('rotated_mae', 'Rotated test MAE (bohr³)', False),
@@ -212,6 +214,10 @@ def validation_plot(output, history, budget_field):
 
 def aggregate(manifest, output, validation_only):
     budget_field = target_field(manifest[0])
+    arms = {row['arm'] for row in manifest}
+    labels = {arm: label for arm, label in LABELS.items() if arm in arms}
+    pair_labels = {name: label for name, label in PAIR_LABELS.items()
+                   if all(arm in arms for arm in COMPARISONS[name])}
     results, history = collect(manifest, include_diagnostics=not validation_only)
     output.mkdir(parents=True, exist_ok=True)
     write_csv(output / 'validation.csv', history, (*BASE_FIELDS, 'epoch', 'training_flops', *RUN_METRICS))
@@ -233,13 +239,13 @@ def aggregate(manifest, output, validation_only):
     complete = [row for row in results if row['status'] == 'complete']
     if complete:
         for metric, (filename, label, log) in OUTCOMES.items():
-            panels(output, complete, sizes, targets, metric, filename, label, LABELS, 'arm', budget_field, log)
+            panels(output, complete, sizes, targets, metric, filename, label, labels, 'arm', budget_field, log)
     if pairs:
         for metric, filename, label in (
             ('stored_mae_bohr3', 'paired_stored_mae', 'Paired stored MAE difference (bohr³)'),
             ('rotated_mae_bohr3', 'paired_rotated_mae', 'Paired rotated MAE difference (bohr³)'),
         ):
-            panels(output, pairs, sizes, targets, metric, filename, label, PAIR_LABELS, 'comparison', budget_field)
+            panels(output, pairs, sizes, targets, metric, filename, label, pair_labels, 'comparison', budget_field)
 
     for row in results:
         if row['status'] != 'complete':

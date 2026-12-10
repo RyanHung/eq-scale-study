@@ -178,17 +178,50 @@ python -u main_qm9.py --num_workers 2 --lr 5e-4 --property zpve --exp_name exp_1
 
 #### QM9 rotation augmentation
 
-The experiment compares EGNN, a GNN using centered Cartesian coordinates, and the
-same raw GNN with a fresh proper rotation for each molecule at each training
+The experiment compares six arms in two model families:
+
+| Arm | Model | Symmetry |
+|---|---|---|
+| `egnn` | `--model egnn` | Invariant by construction (distances only) |
+| `raw` | `--model raw` | None: centered Cartesian coordinates and relative vectors |
+| `aug` | `--model raw --rotation-aug` | Learned from rotated training data |
+| `transformer` | `--model transformer` | None: tokens are atom features plus centered xyz |
+| `transformer_aug` | `--model transformer --rotation-aug` | Learned from rotated training data |
+| `gatr` | `--model gatr` | E(3)-equivariant Geometric Algebra Transformer |
+
+Augmented arms draw a fresh proper rotation for each molecule at each training
 presentation. Validation uses the centered stored orientations. Cached splits
 default to `qm9/temp/qm9/{train,valid,test}.npz`. Pass `--data-dir` to use a
 different parent directory for `qm9`.
 
-The default target is `alpha`. All three arms also accept `mu`, `r2`, `homo`,
+The transformers share the GNNs' width (`--nf`), depth (`--n_layers`) and
+masked-sum readout. `--n_heads` (default 8) sets their attention heads, and
+`--nf` must be a multiple of it. The raw transformer uses pre-norm blocks with a
+4× feed-forward width. GATr embeds each centered atom position as a projective
+point in one multivector channel, with `--nf / 8` hidden multivector channels
+and `--nf` scalar channels. Padded atoms are masked out of attention in both.
+
+GATr needs its package, which is not on PyPI. Install it without its pinned
+dependencies (`numpy<1.25`, a git commit of `opt_einsum`, and `xformers`):
+
+```bash
+pip install einops opt_einsum
+pip install --no-deps "git+https://github.com/Qualcomm-AI-research/geometric-algebra-transformer"
+python -c "from qm9.transformers import GATrQM9; GATrQM9(15, 0, 32, n_layers=1, n_heads=4); print('GATr ok')"
+```
+
+xformers is optional. GATr imports two xformers names when it loads but calls
+xformers only for xformers mask objects. `GATrQM9` passes a torch mask, so
+attention runs through PyTorch. When xformers is missing, or a newer release
+does not export those names, `GATrQM9` supplies placeholders before importing
+GATr. Check GATr through `qm9.transformers` as above: a bare `import gatr` can
+still fail with a newer xformers installed.
+
+The default target is `alpha`. All six arms also accept `mu`, `r2`, `homo`,
 `lumo`, `gap`, `zpve`, `U0`, `U`, `H`, `G`, `Cv`, `A`, `B`, and `C`
 through `--property`.
 
-Run all three CPU smoke tests and evaluate their final checkpoints:
+Run the CPU smoke tests and evaluate their final checkpoints:
 
 ```bash
 common=(--property alpha --train-size 16 --batch_size 8 --nf 8 --n_layers 1
@@ -196,8 +229,11 @@ common=(--property alpha --train-size 16 --batch_size 8 --nf 8 --n_layers 1
 python -u main_qm9.py "${common[@]}" --exp_name egnn
 python -u main_qm9.py "${common[@]}" --exp_name raw --model raw
 python -u main_qm9.py "${common[@]}" --exp_name augmented --model raw --rotation-aug
+python -u main_qm9.py "${common[@]}" --exp_name transformer --model transformer
+python -u main_qm9.py "${common[@]}" --exp_name transformer_aug --model transformer --rotation-aug
+python -u main_qm9.py "${common[@]}" --exp_name gatr --model gatr
 python -u evaluate_qm9.py --no-cuda --batch-size 8 --test-size 32 \
-  /tmp/qm9-rotation-check/{egnn,raw,augmented}/step_3.pt
+  /tmp/qm9-rotation-check/{egnn,raw,augmented,transformer,transformer_aug,gatr}/step_3.pt
 ```
 
 ##### Matched-step α sweep on Slurm
@@ -210,7 +246,7 @@ the splits live outside the default directory. The array uses `python` on
 `PATH`. Set `QM9_PYTHON` to an absolute interpreter path if needed. Set
 `QM9_REPO_DIR` when submitting from outside the repository.
 
-Generate and inspect the three-job pilot. The pilot uses 5,000 molecules,
+Generate and inspect the six-job pilot. The pilot uses 5,000 molecules,
 seed 1, and validation every 1,000 steps by default. Submit it in
 `train-only` mode and review validation MAE versus steps and training time
 before settling on the full sweep budgets.
@@ -219,25 +255,29 @@ before settling on the full sweep budgets.
 python sweep_qm9.py generate sweeps/pilot.jsonl --pilot --output sweeps/pilot-runs --dry-run
 head -n 1 sweeps/pilot.jsonl
 
-sbatch --array=0-2 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+sbatch --array=0-5 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
   slurm/qm9_sweep.sbatch sweeps/pilot.jsonl train-only
 
 MPLBACKEND=Agg python aggregate_qm9.py sweeps/pilot.jsonl \
   --output sweeps/pilot-summary --validation-only
 ```
 
-The defaults for the full sweep are 1,000, 5,000, and 20,000 molecules, seeds
-1–3, and 2,000- and 10,000-step checkpoints. Each of the 27 jobs trains once
-with the same cosine schedule horizon and evaluates both exact checkpoints,
-for 54 evaluations. Set `--sizes`, `--seeds`, or `--steps` on the generator to
-override the matrix. The largest checkpoint step sets the schedule horizon.
+The defaults for the full sweep are 1,000, 5,000, 20,000, and 100,000 molecules,
+seeds 1–3, and 2,000- and 10,000-step checkpoints, for all six arms. 100,000 is
+the whole training split, so its three seeds share the same molecules and differ
+only in initialization, batch order, and augmentation. Each of the 72 jobs
+trains once with the same cosine schedule horizon and evaluates both exact
+checkpoints, for 144 evaluations. Set `--sizes`, `--seeds`, `--steps`, or
+`--arms` on the generator to override the matrix. For example, `--arms egnn
+raw aug` gives the 36-job GNN sweep. The generator prints the array
+range to submit. The largest checkpoint step sets the schedule horizon.
 Use a separate manifest and output root for changed budgets. Adjust the
 `sbatch` resource flags and add your cluster's partition or account flags as
 needed.
 
 ```bash
 python sweep_qm9.py generate sweeps/full.jsonl --output sweeps/full-runs --dry-run
-sbatch --array=0-26 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+sbatch --array=0-71 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
   slurm/qm9_sweep.sbatch sweeps/full.jsonl
 ```
 
@@ -260,7 +300,8 @@ MPLBACKEND=Agg python aggregate_qm9.py sweeps/full.jsonl --output sweeps/full-su
 incomplete, or incompatible results. `paired_differences.csv` and
 `paired_means.csv` use only shared seeds at each size and step. Positive
 raw-minus-augmented MAE means augmentation helped. Positive
-augmented-minus-EGNN MAE is the remaining gap. The PNGs show individual seeds
+augmented-minus-EGNN MAE is the remaining gap. The transformer family has the
+matching raw-minus-augmented and augmented-minus-GATr comparisons. The PNGs show individual seeds
 and means for primary stored-orientation MAE, companion rotated MAE, paired
 differences, and separate log-scale drift and sensitivity views. Aggregation
 requires Matplotlib. Keep the earlier 100-epoch, full-data runs in their
@@ -395,7 +436,16 @@ FLOPs per multiply-add in linear projection products for the forward pass and
 backward pass. It uses the instantiated layer widths and each batch's padded
 node and dense edge counts. Its scope excludes biases, activations, geometry,
 reductions, loss, Adam updates, augmentation, and data loading. The two raw
-arms count the same model FLOPs on the same batches. PaiNN uses the same
+arms count the same model FLOPs on the same batches. For the raw transformer
+it also counts attention's score and value products, 12 × atoms² × width per
+layer. GATr's equivariant layers are not plain linear layers, so its FLOPs are
+measured once per padded batch shape with `torch.utils.flop_counter` on a
+forward and backward pass. That counter follows the same convention: it agrees
+exactly with the formulas on EGNN, the raw GNN, and the raw transformer. At
+`--nf 128 --n_layers 7`, a transformer step on 29-atom batches costs about 7×
+less than an EGNN step, and a GATr step costs about the same as an EGNN step.
+
+PaiNN uses the same
 linear-product convention with real atoms and directed edges inside its 5 Å
 cutoff. Its estimate includes projections of the three Cartesian vector
 components and excludes embedding lookups and the elementwise vector updates.
@@ -413,7 +463,7 @@ separate output root from the step sweep.
 ```bash
 python sweep_qm9.py generate sweeps/flops.jsonl --output sweeps/flop-runs \
   --flops 100000000000000 500000000000000 --dry-run
-sbatch --array=0-26 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+sbatch --array=0-71 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
   slurm/qm9_sweep.sbatch sweeps/flops.jsonl
 MPLBACKEND=Agg python aggregate_qm9.py sweeps/flops.jsonl --output sweeps/flop-summary
 ```

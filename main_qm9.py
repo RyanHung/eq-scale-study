@@ -36,6 +36,7 @@ def parse_args():
     parser.add_argument('--nf', type=int, default=128)
     parser.add_argument('--attention', type=int, default=1)
     parser.add_argument('--n_layers', type=int, default=7)
+    parser.add_argument('--n_heads', type=int, default=8, help='attention heads for transformer and gatr')
     parser.add_argument('--property', choices=QM9_PROPERTY_UNITS, default='alpha', help='QM9 target')
     parser.add_argument('--num_workers', type=int, default=0)
     parser.add_argument('--charge_power', type=int, default=2)
@@ -57,6 +58,10 @@ def parse_args():
     model_spec = MODEL_REGISTRY[args.model]
     if args.rotation_aug and not model_spec.supports_rotation_aug:
         parser.error(f'--model {args.model} does not support --rotation-aug')
+    if model_spec.uses_heads and (args.n_heads < 1 or args.nf % args.n_heads):
+        parser.error('--nf must be a positive multiple of --n_heads')
+    if args.model == 'gatr' and args.nf % 8:
+        parser.error('--model gatr needs --nf divisible by 8')
     if any(value < 1 for value in (args.batch_size, args.epochs, args.test_interval, args.log_interval)):
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:

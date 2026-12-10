@@ -296,6 +296,96 @@ Use the array range printed by the generator with `slurm/qm9_sweep.sbatch`.
 Aggregation reports PaiNN-minus-EGNN MAE for paired seeds. Pass `--flops`
 with budget thresholds to compare PaiNN and EGNN at matched estimated FLOPs.
 
+##### GotenNet comparison
+
+Install the optional GotenNet backbone in the same virtual environment that
+the Slurm jobs will use. In a fresh environment, first install a CUDA-enabled
+PyTorch build supported by the cluster, then install the base QM9 packages
+with `python -m pip install numpy matplotlib`. PaiNN and Uni-EGNN use this
+base environment. For GotenNet, inspect the installed Torch and CUDA versions
+and select their wheel page from the [PyG wheel index](https://data.pyg.org/whl/).
+The tags below are an example for PyTorch 2.8.x with CUDA 12.8. Use the tags
+from the wheel index that match your environment.
+
+```bash
+python -c 'import torch; print(torch.__version__, torch.version.cuda)'
+TORCH_TAG=2.8.0
+CUDA_TAG=cu128
+python -m pip install --no-index --only-binary=:all: --no-deps \
+  --find-links "https://data.pyg.org/whl/torch-${TORCH_TAG}+${CUDA_TAG}.html" \
+  torch-cluster torch-scatter torch-sparse
+python -m pip install gotennet==1.1.2 omegaconf 'pytorch-lightning>=2.5,<3'
+python -m pip check
+python -c 'from qm9.gotennet import GotenNetQM9; GotenNetQM9(16, 2)'
+python sweep_qm9.py generate sweeps/gotennet-pilot.jsonl --pilot --arms egnn gotennet \
+  --output sweeps/gotennet-pilot-runs --dry-run
+```
+
+If matching PyG wheels are unavailable and the cluster has a suitable build
+toolchain, build the three extensions with `python -m pip install
+--no-build-isolation torch-cluster torch-scatter torch-sparse` after installing
+PyTorch. GotenNet 1.1.2 imports OmegaConf and PyTorch Lightning even when using
+the standalone backbone. The explicit install above supplies both. Point
+`QM9_PYTHON` at the environment's Python and run the sweep from a compute node
+with the same environment. On a GPU allocation, check the model with
+`python -c 'from qm9.gotennet import GotenNetQM9; GotenNetQM9(16, 2, device="cuda")'`.
+
+The adapter trains the backbone from scratch with the sweep optimizer and
+scalar atom-sum readout. It uses a 5 Å cutoff, 64 radial basis functions,
+degree 2, and eight attention heads. `--nf` must be divisible by eight.
+The `gotennet` arm supports `--steps` and `--flops`. Aggregation reports
+GotenNet-minus-EGNN MAE for paired seeds.
+
+##### Uni-EGNN comparison
+
+The `uni-egnn` arm adapts the [upstream local Uni-EGNN variant](https://github.com/GLAD-RUC/Uni-EGNN/blob/59f8b09c5a6b40b78101abf19a5f984bf1b71aff/models/egnn_cpl_local.py)
+for static QM9 molecules. It uses EGNN's atom features, four virtual nodes per
+atom, complete directed graphs within each molecule, and a scalar readout of
+the final atom features. The adaptation removes velocity-only inputs and
+normalizes geometry within each molecule so a prediction is independent of
+the other molecules in its batch. The scalar-conditioned vector products are
+implemented in PyTorch, so this arm needs no extra packages.
+
+```bash
+python sweep_qm9.py generate sweeps/uni-egnn-pilot.jsonl --pilot --arms egnn uni-egnn \
+  --output sweeps/uni-egnn-pilot-runs --dry-run
+```
+
+Use `--flops` to select estimated compute budgets. Aggregation reports paired
+Uni-EGNN-minus-EGNN MAE.
+
+##### Four-model Slurm sweep
+
+Activate the environment from the GotenNet setup above and put the prepared
+`qm9/{train,valid,test}.npz` splits under a shared data directory. Run from the
+repository root. The example below generates one job per model for a pilot
+with 5,000 training molecules and seed 1. Replace the example FLOP thresholds
+with the budgets for your experiment, and choose an array range from the
+generator's output. Add partition and account options as required by Slurm.
+
+```bash
+export QM9_PYTHON="$VIRTUAL_ENV/bin/python"
+QM9_DATA=/path/to/parent-of-qm9
+python sweep_qm9.py generate sweeps/four-model-pilot.jsonl --pilot \
+  --arms egnn painn gotennet uni-egnn --data-dir "$QM9_DATA" \
+  --output sweeps/four-model-pilot-runs --flops 100000000000000 500000000000000
+sbatch --array=0-3 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
+  slurm/qm9_sweep.sbatch sweeps/four-model-pilot.jsonl
+```
+
+After the jobs finish, aggregate the checkpoint evaluations and the paired
+differences against EGNN.
+
+```bash
+MPLBACKEND=Agg python aggregate_qm9.py sweeps/four-model-pilot.jsonl \
+  --output sweeps/four-model-pilot-summary
+```
+
+For the full matrix, omit `--pilot`, specify `--sizes` and `--seeds` as
+needed, and use a new manifest and output directory. Reduce `--batch-size`
+for the entire matrix if a model exceeds GPU memory. Each run records actual
+FLOPs and any overshoot from the final update at each requested threshold.
+
 ##### Estimated FLOP budgets
 
 The usual step and epoch runs also log `training_flops` at validation. Use the
@@ -309,6 +399,12 @@ arms count the same model FLOPs on the same batches. PaiNN uses the same
 linear-product convention with real atoms and directed edges inside its 5 Å
 cutoff. Its estimate includes projections of the three Cartesian vector
 components and excludes embedding lookups and the elementwise vector updates.
+GotenNet and Uni-EGNN use PyTorch's FLOP counter on each actual training
+forward and backward pass. It counts supported matrix products, including
+Uni-EGNN's learned vector mixing. GotenNet's elementwise attention scores,
+softmax, and tensor reductions and Uni-EGNN's elementwise geometry and
+reductions are outside that estimate. Recorded training time includes
+profiling overhead for both models.
 
 Pass `--flops` instead of `--steps` when generating the manifest. Substitute
 thresholds based on the pilot for the illustrative values below, and use a

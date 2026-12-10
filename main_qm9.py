@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 from itertools import count
 import json
 import math
@@ -60,7 +61,7 @@ def parse_args():
         parser.error('batch size, epochs, and logging and evaluation intervals must be positive')
     if args.max_steps is not None and args.max_steps < 1:
         parser.error('--max-steps must be positive')
-    if args.max_flops is not None and (args.max_flops < 1 or model_spec.flop_estimator is None):
+    if args.max_flops is not None and (args.max_flops < 1 or not (model_spec.flop_estimator or model_spec.profile_flops)):
         parser.error('--max-flops requires a positive budget and a model with a FLOP estimator')
     if args.eval_flops and (args.max_flops is None or any(
         target < 1 or target > args.max_flops for target in args.eval_flops
@@ -107,8 +108,17 @@ def main():
     step_mode = args.max_steps is not None
     flop_mode = args.max_flops is not None
     scheduler = None if flop_mode else optim.lr_scheduler.CosineAnnealingLR(optimizer, args.max_steps or args.epochs)
-    estimator = MODEL_REGISTRY[args.model].flop_estimator
+    model_spec = MODEL_REGISTRY[args.model]
+    estimator = model_spec.flop_estimator
     batch_flops = estimator(model) if estimator else None
+    flop_counter = nullcontext
+    if model_spec.profile_flops:
+        from torch.utils.flop_counter import FlopCounterMode
+
+        def flop_counter():
+            return FlopCounterMode(display=False)
+
+    tracks_flops = batch_flops is not None or model_spec.profile_flops
     rotation_generator = torch.Generator().manual_seed(args.seed + 2)
     loss_fn = nn.L1Loss()
     output = Path(args.outf) / args.exp_name
@@ -120,7 +130,7 @@ def main():
         'parameter_count': parameter_count, 'in_node_nf': in_node_nf,
         'species': train.dataset.included_species.tolist(),
     }
-    if batch_flops:
+    if tracks_flops:
         metadata['flop_estimate_version'] = FLOP_ESTIMATE_VERSION
     save_artifact(output / 'run.json', lambda path: path.write_text(json.dumps(metadata, indent=2)))
     results = {'checkpoints': [], 'validation_history': [], 'best_validation': None}
@@ -132,7 +142,7 @@ def main():
             'epoch': epoch, 'optimizer_steps': step, 'examples_processed': examples,
             'training_seconds': training_seconds, 'validation_mae': val_mae,
         }
-        if batch_flops:
+        if tracks_flops:
             metrics['training_flops'] = cumulative_flops
         if flop_targets:
             metrics['reached_flop_targets'] = flop_targets
@@ -169,12 +179,15 @@ def main():
             if args.rotation_aug:
                 positions = random_rotate(positions, reflections=False, generator=rotation_generator)
             batch_cost = batch_flops(data, positions, inputs) if batch_flops else 0
+            optimizer.zero_grad()
+            with flop_counter() as counter:
+                prediction = model(x=positions.flatten(0, 1), **inputs)
+                loss = loss_fn(prediction, (labels - mean) / scale)
+                loss.backward()
+            if counter is not None:
+                batch_cost = counter.get_total_flops()
             if flop_mode and batch_cost <= 0:
                 raise ValueError('FLOP estimator must return a positive count for each training batch')
-            optimizer.zero_grad()
-            prediction = model(x=positions.flatten(0, 1), **inputs)
-            loss = loss_fn(prediction, (labels - mean) / scale)
-            loss.backward()
             optimizer.step()
             step += 1
             examples += len(labels)

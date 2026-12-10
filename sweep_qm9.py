@@ -19,7 +19,8 @@ from qm9.flops import FLOP_ESTIMATE_VERSION
 
 REPO = Path(__file__).resolve().parent
 DEFAULT_ARMS = ('egnn', 'raw', 'aug')
-ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True), 'painn': ('painn', False)}
+ARMS = {'egnn': ('egnn', False), 'raw': ('raw', False), 'aug': ('raw', True),
+        'painn': ('painn', False), 'gotennet': ('gotennet', False), 'uni-egnn': ('uni-egnn', False)}
 MEASUREMENTS = (
     'validation_mae', 'training_seconds', 'examples_processed', 'parameter_count',
     'stored_mae_bohr3', 'rotated_mae_bohr3', 'rms_drift_bohr3',

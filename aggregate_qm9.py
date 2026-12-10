@@ -12,11 +12,14 @@ from sweep_qm9 import (
 )
 
 
-LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations', 'painn': 'PaiNN'}
+LABELS = {'egnn': 'EGNN', 'raw': 'Raw GNN', 'aug': 'Raw GNN + rotations',
+          'painn': 'PaiNN', 'gotennet': 'GotenNet', 'uni-egnn': 'Uni-EGNN'}
 COMPARISONS = {'raw_minus_aug': ('raw', 'aug'), 'aug_minus_egnn': ('aug', 'egnn'),
-               'painn_minus_egnn': ('painn', 'egnn')}
+               'painn_minus_egnn': ('painn', 'egnn'), 'gotennet_minus_egnn': ('gotennet', 'egnn'),
+               'uni_egnn_minus_egnn': ('uni-egnn', 'egnn')}
 PAIR_LABELS = {'raw_minus_aug': 'Raw − augmented', 'aug_minus_egnn': 'Augmented − EGNN',
-               'painn_minus_egnn': 'PaiNN − EGNN'}
+               'painn_minus_egnn': 'PaiNN − EGNN', 'gotennet_minus_egnn': 'GotenNet − EGNN',
+               'uni_egnn_minus_egnn': 'Uni-EGNN − EGNN'}
 OUTCOMES = {
     'stored_mae_bohr3': ('stored_mae', 'Stored-orientation test MAE (primary, bohr³)', False),
     'rotated_mae_bohr3': ('rotated_mae', 'Rotated test MAE (bohr³)', False),

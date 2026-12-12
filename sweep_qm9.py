@@ -63,7 +63,7 @@ def trainer_command(row):
     for key, value in config.items():
         flag = '--' + key.replace('_', '-') if key in {
             'no_cuda', 'rotation_aug', 'train_size', 'max_steps', 'eval_steps',
-            'validation_steps', 'data_dir', 'max_flops', 'eval_flops',
+            'validation_steps', 'data_dir', 'max_flops', 'eval_flops', 'uni_egnn_stable_coords',
         } else '--' + key
         if isinstance(value, bool):
             if value:
@@ -140,6 +140,8 @@ def generate(args):
             'node_attr': 0, 'charge_power': 2, 'weight_decay': 1e-16, 'num_workers': args.workers,
             'no_cuda': args.no_cuda, 'data_dir': data_dir, 'outf': str(root), 'exp_name': run_id,
         }
+        if model == 'uni-egnn' and args.uni_egnn_stable_coords:
+            config['uni_egnn_stable_coords'] = True
         if flop_mode:
             config.update(max_flops=targets[-1], eval_flops=targets)
         else:
@@ -221,6 +223,8 @@ def valid_checkpoints(row, metadata):
         except (OSError, RuntimeError, EOFError, ValueError, pickle.UnpicklingError):
             print(f'Unreadable checkpoint: {path}', file=sys.stderr)
             continue
+        if not math.isfinite(checkpoint['validation_mae']) or not math.isfinite(summaries[step]['validation_mae']):
+            raise ValueError(f'non-finite validation MAE in checkpoint: {path}; use a fresh output directory for a retry')
         if (checkpoint[field] != step
                 or (field == 'requested_flops' and
                     (checkpoint['training_flops'] < step
@@ -344,6 +348,7 @@ def main():
     create.add_argument('--nf', type=int, default=128)
     create.add_argument('--n-layers', type=int, default=7)
     create.add_argument('--n-heads', type=int, default=8, help='attention heads for transformer and gatr arms')
+    create.add_argument('--uni-egnn-stable-coords', action='store_true', help='bound Uni-EGNN coordinate updates')
     create.add_argument('--arms', nargs='+', choices=ARMS, default=DEFAULT_ARMS,
                         help='model arms to include (default: rotation-augmentation arms)')
     create.add_argument('--rotation-seed', type=int, default=2026)

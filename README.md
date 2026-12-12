@@ -395,6 +395,13 @@ python sweep_qm9.py generate sweeps/uni-egnn-pilot.jsonl --pilot --arms egnn uni
 Use `--flops` to select estimated compute budgets. Aggregation reports paired
 Uni-EGNN-minus-EGNN MAE.
 
+For a new Uni-EGNN sweep, pass `--uni-egnn-stable-coords` to bound each learned
+coordinate update to a norm of 1 Å. This addresses coordinate growth observed
+at the default depth and learning rate. The option changes the Uni-EGNN model
+and is recorded in its manifest rows and checkpoints. Use it for every
+Uni-EGNN row you intend to compare, and generate a fresh manifest and output
+directory. The trainer stops on a non-finite loss or validation MAE.
+
 ##### Four-model Slurm sweep
 
 Activate the environment from the GotenNet setup above and put the prepared

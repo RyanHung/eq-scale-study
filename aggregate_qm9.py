@@ -53,6 +53,10 @@ def write_csv(path, rows, fields):
 def collect(manifest, include_diagnostics=True):
     first = manifest[0]
     budget_field = target_field(first)
+    uni_egnn_variants = {row['config'].get('uni_egnn_stable_coords', False) for row in manifest
+                        if row['config']['model'] == 'uni-egnn'}
+    if len(uni_egnn_variants) > 1:
+        raise ValueError('manifest mixes Uni-EGNN coordinate-update variants')
     shared = ('property', 'batch_size', 'max_steps', 'eval_steps', 'validation_steps',
               'max_flops', 'eval_flops',
               'lr', 'nf', 'n_layers', 'n_heads', 'attention', 'node_attr', 'charge_power', 'weight_decay',

@@ -45,6 +45,8 @@ def parse_args():
     parser.add_argument('--weight_decay', type=float, default=1e-16)
     parser.add_argument('--data-dir', default='qm9/temp')
     parser.add_argument('--model', choices=MODEL_REGISTRY, default='egnn')
+    parser.add_argument('--uni-egnn-stable-coords', action='store_true', default=argparse.SUPPRESS,
+                        help='bound Uni-EGNN coordinate updates')
     parser.add_argument('--rotation-aug', action='store_true')
     parser.add_argument('--train-size', type=int, help='seeded subset size, defaults to the full training split')
     budget = parser.add_mutually_exclusive_group()
@@ -56,6 +58,8 @@ def parse_args():
                         help='extra steps to validate without saving a budget checkpoint')
     args = parser.parse_args()
     model_spec = MODEL_REGISTRY[args.model]
+    if getattr(args, 'uni_egnn_stable_coords', False) and args.model != 'uni-egnn':
+        parser.error('--uni-egnn-stable-coords requires --model uni-egnn')
     if args.rotation_aug and not model_spec.supports_rotation_aug:
         parser.error(f'--model {args.model} does not support --rotation-aug')
     if model_spec.uses_heads and (args.n_heads < 1 or args.nf % args.n_heads):
@@ -143,6 +147,8 @@ def main():
 
     def validate(epoch, save_step=False, flop_targets=()):
         val_mae = evaluate(model, loaders['valid'], args, charge_scale, device, mean, scale)
+        if not math.isfinite(val_mae):
+            raise ValueError(f'{args.model}: non-finite validation MAE at step {step}')
         metrics = {
             'epoch': epoch, 'optimizer_steps': step, 'examples_processed': examples,
             'training_seconds': training_seconds, 'validation_mae': val_mae,
@@ -188,6 +194,8 @@ def main():
             with flop_counter() as counter:
                 prediction = model(x=positions.flatten(0, 1), **inputs)
                 loss = loss_fn(prediction, (labels - mean) / scale)
+                if not torch.isfinite(loss):
+                    raise ValueError(f'{args.model}: non-finite training loss at epoch {epoch}, step {step + 1}')
                 loss.backward()
             if counter is not None:
                 batch_cost = counter.get_total_flops()

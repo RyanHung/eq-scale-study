@@ -43,6 +43,8 @@ def build_model(config, in_node_nf, device):
     model_type = spec.model_type
     if spec.packed_atoms:
         node_options = {'in_node_nf': in_node_nf} if spec.packed_features else {}
+        if config.model == 'uni-egnn':
+            node_options['stable_coords'] = getattr(config, 'uni_egnn_stable_coords', False)
         return model_type(hidden_nf=config.nf, n_layers=config.n_layers, device=device, **node_options)
     options = {'n_heads': getattr(config, 'n_heads', 8)} if spec.uses_heads else {}
     return spec.model_type(

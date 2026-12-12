@@ -14,6 +14,15 @@ def mean_messages(messages, receiver, counts):
     return summed / counts.reshape(-1, *([1] * (messages.ndim - 1)))
 
 
+def bounded_motion(offset):
+    """Smoothly limit each Cartesian update to a norm of at most one ångström."""
+    return offset * (1 + offset.square().sum(dim=-1, keepdim=True)).rsqrt()
+
+
+def unbounded_motion(offset):
+    return offset
+
+
 def normalize_geometry(gram, vectors, edge_molecules, batch_size):
     # The upstream local model normalizes across edges. Do that within each molecule
     # so predictions and angle derivatives do not depend on other batch members.
@@ -25,12 +34,13 @@ def normalize_geometry(gram, vectors, edge_molecules, batch_size):
 
 
 class VirtualNodeInitialization(nn.Module):
-    def __init__(self, width, channels):
+    def __init__(self, width, channels, limit_motion):
         super().__init__()
         self.atom_features = mlp(width, width, width)
         self.messages = mlp(2 * width + 1, width, width)
         self.coefficients = mlp(width, width, channels)
         self.update = mlp(width, width, width)
+        self.limit_motion = limit_motion
 
     def forward(self, features, positions, receiver, sender, counts, edge_molecules, batch_size):
         displacement = (positions[receiver] - positions[sender]).unsqueeze(1)
@@ -41,14 +51,15 @@ class VirtualNodeInitialization(nn.Module):
         # the second vector is zero, leaving only the displacement coefficients.
         offsets = self.coefficients(messages).unsqueeze(-1) * displacement / (2 ** 0.5)
         features = silu(self.atom_features(features)) + self.update(mean_messages(messages, receiver, counts))
-        positions = positions.unsqueeze(1) + mean_messages(offsets, receiver, counts)
+        positions = positions.unsqueeze(1) + self.limit_motion(mean_messages(offsets, receiver, counts))
         return features, positions
 
 
 class LocalUniEGNNLayer(nn.Module):
-    def __init__(self, width, channels):
+    def __init__(self, width, channels, limit_motion):
         super().__init__()
         self.channels = channels
+        self.limit_motion = limit_motion
         self.atom_message = mlp(2 * width + 1, width, width)
         self.atom_motion = mlp(width, width, 1)
         self.atom_update = mlp(2 * width, width, width)
@@ -63,7 +74,7 @@ class LocalUniEGNNLayer(nn.Module):
         displacement = positions[receiver] - positions[sender]
         distance = displacement.square().sum(dim=-1, keepdim=True)
         messages = silu(self.atom_message(torch.cat((features[receiver], features[sender], distance), dim=-1)))
-        positions = positions + mean_messages(displacement * self.atom_motion(messages), receiver, counts)
+        positions = positions + self.limit_motion(mean_messages(displacement * self.atom_motion(messages), receiver, counts))
         features = self.atom_update(torch.cat((features, mean_messages(messages, receiver, counts)), dim=-1))
 
         displacement = positions[receiver, None, :] - virtual_positions[sender]
@@ -73,8 +84,8 @@ class LocalUniEGNNLayer(nn.Module):
         real_weights = self.real_motion(messages).unsqueeze(1)
         virtual_weights = self.virtual_motion(messages).reshape(-1, self.channels, self.channels).transpose(1, 2)
         basis = displacement / (self.channels ** 0.5)
-        positions = positions + mean_messages(real_weights.bmm(basis).squeeze(1), receiver, counts)
-        virtual_positions = virtual_positions - mean_messages(virtual_weights.bmm(basis), receiver, counts)
+        positions = positions + self.limit_motion(mean_messages(real_weights.bmm(basis).squeeze(1), receiver, counts))
+        virtual_positions = virtual_positions - self.limit_motion(mean_messages(virtual_weights.bmm(basis), receiver, counts))
         aggregated = mean_messages(messages, receiver, counts)
         return (features + self.real_update(aggregated), positions,
                 virtual_features + self.virtual_update(aggregated), virtual_positions)
@@ -83,14 +94,15 @@ class LocalUniEGNNLayer(nn.Module):
 class UniEGNNQM9(nn.Module):
     """Local real/virtual message passing with an invariant QM9 readout."""
 
-    def __init__(self, in_node_nf, hidden_nf, n_layers, device='cpu'):
+    def __init__(self, in_node_nf, hidden_nf, n_layers, device='cpu', stable_coords=False):
         super().__init__()
         if hidden_nf < 1 or n_layers < 1:
             raise ValueError('Uni-EGNN width and depth must be positive')
         channels = 4
+        limit_motion = bounded_motion if stable_coords else unbounded_motion
         self.embedding = nn.Linear(in_node_nf, hidden_nf)
-        self.virtual_init = VirtualNodeInitialization(hidden_nf, channels)
-        self.layers = nn.ModuleList(LocalUniEGNNLayer(hidden_nf, channels) for _ in range(n_layers))
+        self.virtual_init = VirtualNodeInitialization(hidden_nf, channels, limit_motion)
+        self.layers = nn.ModuleList(LocalUniEGNNLayer(hidden_nf, channels, limit_motion) for _ in range(n_layers))
         self.node_dec = mlp(hidden_nf, hidden_nf, hidden_nf)
         self.graph_dec = mlp(hidden_nf, hidden_nf, 1)
         self.to(device)

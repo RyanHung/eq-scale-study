@@ -1,184 +1,90 @@
-# E(n) Equivariant Graph Neural Networks
+# QM9 equivariance and compute scaling
 
-Official implementation (Pytorch 1.7.1) of:  
+This repository extends the original E(n) Equivariant Graph Neural Networks
+implementation with QM9 rotation experiments, matched-step and matched-FLOP
+sweeps, and additional model comparisons. For the original implementation,
+experiments, and usage examples, see the [upstream EGNN README](https://github.com/vgsatorras/egnn/blob/main/README.md).
 
-**E(n) Equivariant Graph Neural Networks**  
-Victor Garcia Satorras, Emiel Hogeboom, Max Welling  
-https://arxiv.org/abs/2102.09844
+## Installation
 
-<img src="models/egnn.png" width="400">
+Run these commands from the repository root. Use Python 3.10 or newer for the
+environment below. **GotenNet 1.1.2 requires Python 3.10 or newer.**
 
+| Workflow or model | Python packages |
+|---|---|
+| QM9 training and checkpoint evaluation | `torch`, `numpy` |
+| Sweep aggregation and plots | `matplotlib` |
+| EGNN, raw GNN, raw transformer, PaiNN, and Uni-EGNN | Base packages above |
+| GATr | Upstream `gatr`, `einops`, `opt_einsum` |
+| GotenNet | `gotennet==1.1.2`, `omegaconf`, `pytorch-lightning`, `scipy`, and matching `torch-cluster`, `torch-scatter`, and `torch-sparse` wheels. Pip installs `torch-geometric`, `e3nn`, and `ase` through GotenNet. |
 
+The default rotation sweep includes GATr. The explicit four-model sweep
+(`--arms egnn painn gotennet uni-egnn`) needs the base packages and GotenNet
+dependencies.
 
+### Base environment
 
-**Abstract**: This paper introduces a new model to learn graph neural networks equivariant to rotations, translations, reflections and permutations called E(n)-Equivariant Graph Neural Networks (EGNNs). In contrast with existing methods, our work does not require computationally expensive higher-order representations in intermediate layers while it still achieves competitive or better performance. In addition, whereas existing methods are limited to equivariance on 3 dimensional spaces, our model is easily scaled to higher-dimensional spaces. We demonstrate the effectiveness of our method on dynamical systems modelling, representation learning in graph autoencoders and predicting molecular properties.
+The commands use PyTorch 2.8.0 as an example with matching GotenNet extension
+wheels for Linux x86-64. Set `TORCH_BUILD=cu128` for CUDA 12.8 or
+`TORCH_BUILD=cpu` for a CPU-only environment. For other PyTorch builds, check
+the [PyTorch install matrix](https://pytorch.org/get-started/previous-versions/)
+and the [PyG wheel index](https://data.pyg.org/whl/) before installing.
 
+```bash
+python3.10 -m venv .venv-qm9
+source .venv-qm9/bin/activate
+python -m pip install --upgrade pip
+python -m pip install 'typing-extensions>=4.10' numpy matplotlib
 
-### Example code
-For a simple example of a EGNN implementation [click here](https://github.com/vgsatorras/egnn/blob/3c079e7267dad0aa6443813ac1a12425c3717558/models/egnn_clean/egnn_clean.py#L106). Or copy the file `models/egnn_clean/egnn_clean.py` into your working directory and run:
-
-```python
-import egnn_clean as eg
-import torch
-
-# Dummy parameters
-batch_size = 8
-n_nodes = 4
-n_feat = 1
-x_dim = 3
-
-# Dummy variables h, x and fully connected edges
-h = torch.ones(batch_size * n_nodes, n_feat)
-x = torch.ones(batch_size * n_nodes, x_dim)
-edges, edge_attr = eg.get_edges_batch(n_nodes, batch_size)
-
-# Initialize EGNN
-egnn = eg.EGNN(in_node_nf=n_feat, hidden_nf=32, out_node_nf=1, in_edge_nf=1)
-
-# Run EGNN
-h, x = egnn(h, x, edges, edge_attr)
+TORCH_BUILD=cu128
+python -m pip install --index-url "https://download.pytorch.org/whl/${TORCH_BUILD}" \
+  "torch==2.8.0+${TORCH_BUILD}"
+python -c 'import torch; print(torch.__version__, torch.version.cuda)'
 ```
 
-If you are using the EGNN in a new application we recommend checking the EGNN [attributes description](https://github.com/vgsatorras/egnn/blob/3c079e7267dad0aa6443813ac1a12425c3717558/models/egnn_clean/egnn_clean.py#L119) that contains some upgrades not included in the paper.
+### GATr
 
+Install the upstream package with `--no-deps` to preserve the environment's
+PyTorch and NumPy versions. The QM9 wrapper uses PyTorch attention with a
+tensor mask and supplies the xFormers names needed at import time. Test
+through the wrapper so its compatibility handling runs.
 
-### N-body system experiment
-
-#### Create N-body dataset
-```
-cd n_body_system/dataset
-python -u generate_dataset.py --num-train 10000 --seed 43 --sufix small
-```
-
-#### Run experiments
-
-*EGNN model*  
-```
-python -u main_nbody.py --exp_name exp_1_egnn_vel --model egnn_vel --max_training_samples 3000 --lr 5e-4
-```
-  
-
-*GNN model*  
-```
-python -u main_nbody.py --exp_name exp_1_gnn --model gnn --max_training_samples 3000 --lr 1e-3
-```
-  
-  
-*Radial Field*  
-```
-python -u main_nbody.py --exp_name exp_1_gnn --model rf_vel --n_layers 4 --max_training_samples 3000 --lr 2e-4 
-```
-  
-  
-*Tensor Field Networks*
-```
-python -u main_nbody.py --exp_name exp_1_tfn --model tfn --max_training_samples 3000 --lr 1e-3 --degree 2 --nf 32
-``` 
-  
-  
-*SE3 Transformer*  
-```
-python -u main_nbody.py --exp_name exp_1_se3 --model se3_transformer --max_training_samples 3000 --div 1 --degree 3 --nf 64 --lr 5e-3
-```    
-
-#### N-body system sweep experiment
-For the experiment where we sweep over different amounts of training samples you should create a larger training dataset
-```
-cd n_body_system/dataset
-python -u generate_dataset.py  --num-train 50000 --sample-freq 500 
-```
-Then you can train on in this new partition by adding `--dataset nbody` to the above training commands. You can choose the number of training samples by modifying the argument `--max_training_samples <number of training samples>` 
-
-E.g. for the EGNN for 10.000 samples
-```
-python -u main_nbody.py --exp_name exp_debug --model egnn_vel --max_training_samples 10000 --lr 5e-4 --dataset nbody
+```bash
+python -m pip install einops opt_einsum
+python -m pip install --no-deps \
+  'git+https://github.com/Qualcomm-AI-research/geometric-algebra-transformer'
+python -c "from qm9.transformers import GATrQM9; GATrQM9(15, 0, 32, n_layers=1, n_heads=4); print('GATr OK')"
 ```
 
- 
+### GotenNet
 
+Use the same `TORCH_BUILD` value as in the base setup. The three compiled
+extensions must match both the PyTorch release and the CPU or CUDA build.
+GotenNet 1.1.2 imports OmegaConf and PyTorch Lightning even when using only
+its standalone backbone. [GotenNet package requirements](https://pypi.org/project/gotennet/1.1.2/)
 
-
-
-### Graph Autoencoder experiment
-
-*GNN Erdos & Renyi*  
-```  
-python -u main_ae.py --exp_name exp1_gnn_erdosrenyi --model ae --dataset erdosrenyinodes_0.25_none --K 8 --emb_nf 8 --noise_dim 0
-```  
-
-*GNN Community*  
-```  
-python -u main_ae.py --exp_name exp1_gnn_community --model ae --dataset community_ours --K 8 --emb_nf 8 --noise_dim 0
-```  
-
-*Noise-GNN Erdos&Renyi*  
-```  
-python -u main_ae.py --exp_name exp1_gnn_noise_erdosrenyi --model ae --dataset erdosrenyinodes_0.25_none --K 8 --emb_nf 8 --noise_dim 1
-```  
-  
-*Noise GNN Community*  
-``` 
-python -u main_ae.py --exp_name exp1_noise_gnn_community --model ae --dataset community_ours --K 8 --emb_nf 8 --noise_dim 1
-``` 
-  
-*Radial Field Erdos&Renyi*  
-``` 
-python -u main_ae.py --exp_name exp1_rf_erdosrenyi --model ae_rf --dataset erdosrenyinodes_0.25_none --K 8 --emb_nf 8
-``` 
-
-*Radial Field Community*  
-``` 
-python -u main_ae.py --exp_name exp1_rf_community --model ae_rf --dataset community_ours --K 8 --emb_nf 8
-``` 
-  
-*EGNN Erdos&Renyi*  
-```
-python -u main_ae.py --exp_name exp1_egnn_erdosrenyi --model ae_egnn --dataset erdosrenyinodes_0.25_none --K 8 --emb_nf 8
+```bash
+python -m pip install --no-index --only-binary=:all: --no-deps \
+  --find-links "https://data.pyg.org/whl/torch-2.8.0+${TORCH_BUILD}.html" \
+  "torch-cluster==1.6.3+pt28${TORCH_BUILD}" \
+  "torch-scatter==2.1.2+pt28${TORCH_BUILD}" \
+  "torch-sparse==0.6.18+pt28${TORCH_BUILD}"
+python -m pip install scipy gotennet==1.1.2 omegaconf 'pytorch-lightning>=2.5,<3'
+python -X faulthandler -c 'import torch_cluster, torch_scatter, torch_sparse; from qm9.gotennet import GotenNetQM9; GotenNetQM9(16, 2)'
 ```
 
-*EGNN Community*  
-```
-python -u main_ae.py --exp_name exp1_egnn_community --model ae_egnn --dataset community_ours --K 8 --emb_nf 8
-```
+If matching wheels are unavailable and the cluster has a compatible build
+toolchain, build the extensions against the installed PyTorch with
+`python -m pip install --no-build-isolation torch-cluster torch-scatter torch-sparse`.
 
-----------------------------------------------------
-The following overfit eperiments are for (p=0.2). p can be modified by replacing the 0.2 value from the dataset name (e.g. erdosrenyinodes_0.2_overfit) to other values.  
+The constructor check above runs on CPU. For GPU runs, repeat it with
+`GotenNetQM9(16, 2, device="cuda")` from a terminal with GPU access. For CPU sweeps, pass
+`--no-cuda` when generating the manifest.
 
-*GNN Erdos&Renyi overfit*
-```
-python -u main_ae.py --model ae --dataset erdosrenyinodes_0.2_overfit --epochs 10001 --test_interval 200 --K 16 --emb_nf 16 2>&1 | tee outputs_ae/$EXP.log &
-```
-*Noise-GNN Erdos&Renyi overfit*  
-```
-python -u main_ae.py --model ae --dataset erdosrenyinodes_0.2_overfit --epochs 10001 --test_interval 200 --noise_dim 1 --K 16 --emb_nf 16 2>&1 | tee outputs_ae/$EXP.log &
-```
-*EGNN Erdos&Renyi overfit*
-```
-python -u main_ae.py --model ae_egnn --dataset erdosrenyinodes_0.2_overfit --epochs 10001 --test_interval 200 --K 16 --emb_nf 16 2>&1 | tee outputs_ae/$EXP.log &
-```
+## QM9 rotation augmentation
 
-
-### QM9 experiment
-properties --> [alpha | gap | homo | lumo | mu | Cv | G | H | r2 | U | U0 | zpve]  
-learning rate --> 1e-3 for [gap, homo lumo], 5r-4 for the rest
-```
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property alpha --exp_name exp_1_alpha
-python -u main_qm9.py --num_workers 2 --lr 1e-3 --property gap --exp_name exp_1_gap
-python -u main_qm9.py --num_workers 2 --lr 1e-3 --property homo --exp_name exp_1_homo
-python -u main_qm9.py --num_workers 2 --lr 1e-3 --property lumo --exp_name exp_1_lumo
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property mu --exp_name exp_1_mu
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property Cv --exp_name exp_1_Cv
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property G --exp_name exp_1_G
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property H --exp_name exp_1_H
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property r2 --exp_name exp_1_r2
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property U --exp_name exp_1_U
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property U0 --exp_name exp_1_U0
-python -u main_qm9.py --num_workers 2 --lr 5e-4 --property zpve --exp_name exp_1_zpve
-```
-
-#### QM9 rotation augmentation
-
-The experiment compares six arms in two model families:
+The default rotation-augmentation sweep compares six arms. PaiNN, GotenNet,
+and Uni-EGNN are available as additional benchmark arms.
 
 | Arm | Model | Symmetry |
 |---|---|---|
@@ -201,22 +107,6 @@ masked-sum readout. `--n_heads` (default 8) sets their attention heads, and
 point in one multivector channel, with `--nf / 8` hidden multivector channels
 and `--nf` scalar channels. Padded atoms are masked out of attention in both.
 
-GATr needs its package, which is not on PyPI. Install it without its pinned
-dependencies (`numpy<1.25`, a git commit of `opt_einsum`, and `xformers`):
-
-```bash
-pip install einops opt_einsum
-pip install --no-deps "git+https://github.com/Qualcomm-AI-research/geometric-algebra-transformer"
-python -c "from qm9.transformers import GATrQM9; GATrQM9(15, 0, 32, n_layers=1, n_heads=4); print('GATr ok')"
-```
-
-xformers is optional. GATr imports two xformers names when it loads but calls
-xformers only for xformers mask objects. `GATrQM9` passes a torch mask, so
-attention runs through PyTorch. When xformers is missing, or a newer release
-does not export those names, `GATrQM9` supplies placeholders before importing
-GATr. Check GATr through `qm9.transformers` as above: a bare `import gatr` can
-still fail with a newer xformers installed.
-
 The default target is `alpha`. All six arms also accept `mu`, `r2`, `homo`,
 `lumo`, `gap`, `zpve`, `U0`, `U`, `H`, `G`, `Cv`, `A`, `B`, and `C`
 through `--property`.
@@ -236,18 +126,16 @@ python -u evaluate_qm9.py --no-cuda --batch-size 8 --test-size 32 \
   /tmp/qm9-rotation-check/{egnn,raw,augmented,transformer,transformer_aug,gatr}/step_3.pt
 ```
 
-##### Matched-step α sweep on Slurm
+### Matched-step α sweep
 
 Run from the repository root with the Python environment for QM9 active.
-Manifest generation expects the three prepared QM9 split files to be on a
-shared filesystem. The manifest records their SHA-256 fingerprints, and each
-job checks them before using the data. Pass `--data-dir` to the generator if
-the splits live outside the default directory. The array uses `python` on
-`PATH`. Set `QM9_PYTHON` to an absolute interpreter path if needed. Set
-`QM9_REPO_DIR` when submitting from outside the repository.
+Manifest generation expects the three prepared QM9 split files. The manifest
+records their SHA-256 fingerprints, and each run checks them before using
+the data. Pass `--data-dir` to the generator if the splits live outside the
+default directory.
 
 Generate and inspect the six-job pilot. The pilot uses 5,000 molecules,
-seed 1, and validation every 1,000 steps by default. Submit it in
+seed 1, and validation every 1,000 steps by default. Run it in
 `train-only` mode and review validation MAE versus steps and training time
 before settling on the full sweep budgets.
 
@@ -255,8 +143,10 @@ before settling on the full sweep budgets.
 python sweep_qm9.py generate sweeps/pilot.jsonl --pilot --output sweeps/pilot-runs --dry-run
 head -n 1 sweeps/pilot.jsonl
 
-sbatch --array=0-5 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
-  slurm/qm9_sweep.sbatch sweeps/pilot.jsonl train-only
+manifest=sweeps/pilot.jsonl
+for ((row=0; row<$(wc -l < "$manifest"); row++)); do
+  python sweep_qm9.py run "$manifest" --row "$row" --mode train-only || break
+done
 
 MPLBACKEND=Agg python aggregate_qm9.py sweeps/pilot.jsonl \
   --output sweeps/pilot-summary --validation-only
@@ -269,27 +159,26 @@ only in initialization, batch order, and augmentation. Each of the 72 jobs
 trains once with the same cosine schedule horizon and evaluates both exact
 checkpoints, for 144 evaluations. Set `--sizes`, `--seeds`, `--steps`, or
 `--arms` on the generator to override the matrix. For example, `--arms egnn
-raw aug` gives the 36-job GNN sweep. The generator prints the array
-range to submit. The largest checkpoint step sets the schedule horizon.
-Use a separate manifest and output root for changed budgets. Adjust the
-`sbatch` resource flags and add your cluster's partition or account flags as
-needed.
+raw aug` gives the 36-job GNN sweep. The largest checkpoint step sets the
+schedule horizon. Use a separate manifest and output root for changed budgets.
+The examples run manifest rows in order and stop the loop on the first failed row.
 
 ```bash
 python sweep_qm9.py generate sweeps/full.jsonl --output sweeps/full-runs --dry-run
-sbatch --array=0-71 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
-  slurm/qm9_sweep.sbatch sweeps/full.jsonl
+manifest=sweeps/full.jsonl
+for ((row=0; row<$(wc -l < "$manifest"); row++)); do
+  python sweep_qm9.py run "$manifest" --row "$row" || break
+done
 ```
 
-Rerun a failed row by submitting just its array index. A rerun reuses
+Rerun a failed row by passing its zero-based index. A rerun reuses
 complete training artifacts and evaluates any missing diagnostics. If budget
 checkpoints are missing, it restarts training from step zero. Existing
 checkpoints from the manifest can also be evaluated with `eval-only`. A
 configuration mismatch reports an error and calls for a separate output root.
 
 ```bash
-sbatch --array=7 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
-  slurm/qm9_sweep.sbatch sweeps/full.jsonl
+python sweep_qm9.py run sweeps/full.jsonl --row 7
 
 python sweep_qm9.py run sweeps/full.jsonl --row 7 --mode eval-only
 
@@ -319,7 +208,7 @@ across checkpoints. It reads the target from each checkpoint and reports stored
 and rotated MAE and prediction drift in that target's units. It reports the RMS
 angle derivative across molecules and Cartesian axes in those units per radian.
 
-##### PaiNN comparison
+### PaiNN comparison
 
 Select `--arms egnn painn` for a matched-step comparison on the same seeded
 QM9 subsets. PaiNN uses learned atomic-number embeddings, a 5 Å cutoff, 20
@@ -333,43 +222,11 @@ python sweep_qm9.py generate sweeps/painn-pilot.jsonl --pilot --arms egnn painn 
   --output sweeps/painn-pilot-runs --dry-run
 ```
 
-Use the array range printed by the generator with `slurm/qm9_sweep.sbatch`.
+Run a manifest row with `python sweep_qm9.py run sweeps/painn-pilot.jsonl --row 0`.
 Aggregation reports PaiNN-minus-EGNN MAE for paired seeds. Pass `--flops`
 with budget thresholds to compare PaiNN and EGNN at matched estimated FLOPs.
 
-##### GotenNet comparison
-
-Install the optional GotenNet backbone in the same virtual environment that
-the Slurm jobs will use. In a fresh environment, first install a CUDA-enabled
-PyTorch build supported by the cluster, then install the base QM9 packages
-with `python -m pip install numpy matplotlib`. PaiNN and Uni-EGNN use this
-base environment. For GotenNet, inspect the installed Torch and CUDA versions
-and select their wheel page from the [PyG wheel index](https://data.pyg.org/whl/).
-The tags below are an example for PyTorch 2.8.x with CUDA 12.8. Use the tags
-from the wheel index that match your environment.
-
-```bash
-python -c 'import torch; print(torch.__version__, torch.version.cuda)'
-TORCH_TAG=2.8.0
-CUDA_TAG=cu128
-python -m pip install --no-index --only-binary=:all: --no-deps \
-  --find-links "https://data.pyg.org/whl/torch-${TORCH_TAG}+${CUDA_TAG}.html" \
-  torch-cluster torch-scatter torch-sparse
-python -m pip install gotennet==1.1.2 omegaconf 'pytorch-lightning>=2.5,<3'
-python -m pip check
-python -c 'from qm9.gotennet import GotenNetQM9; GotenNetQM9(16, 2)'
-python sweep_qm9.py generate sweeps/gotennet-pilot.jsonl --pilot --arms egnn gotennet \
-  --output sweeps/gotennet-pilot-runs --dry-run
-```
-
-If matching PyG wheels are unavailable and the cluster has a suitable build
-toolchain, build the three extensions with `python -m pip install
---no-build-isolation torch-cluster torch-scatter torch-sparse` after installing
-PyTorch. GotenNet 1.1.2 imports OmegaConf and PyTorch Lightning even when using
-the standalone backbone. The explicit install above supplies both. Point
-`QM9_PYTHON` at the environment's Python and run the sweep from a compute node
-with the same environment. On a GPU allocation, check the model with
-`python -c 'from qm9.gotennet import GotenNetQM9; GotenNetQM9(16, 2, device="cuda")'`.
+### GotenNet comparison
 
 The adapter trains the backbone from scratch with the sweep optimizer and
 scalar atom-sum readout. It uses a 5 Å cutoff, 64 radial basis functions,
@@ -377,7 +234,12 @@ degree 2, and eight attention heads. `--nf` must be divisible by eight.
 The `gotennet` arm supports `--steps` and `--flops`. Aggregation reports
 GotenNet-minus-EGNN MAE for paired seeds.
 
-##### Uni-EGNN comparison
+```bash
+python sweep_qm9.py generate sweeps/gotennet-pilot.jsonl --pilot --arms egnn gotennet \
+  --output sweeps/gotennet-pilot-runs --dry-run
+```
+
+### Uni-EGNN comparison
 
 The `uni-egnn` arm adapts the [upstream local Uni-EGNN variant](https://github.com/GLAD-RUC/Uni-EGNN/blob/59f8b09c5a6b40b78101abf19a5f984bf1b71aff/models/egnn_cpl_local.py)
 for static QM9 molecules. It uses EGNN's atom features, four virtual nodes per
@@ -402,23 +264,23 @@ and is recorded in its manifest rows and checkpoints. Use it for every
 Uni-EGNN row you intend to compare, and generate a fresh manifest and output
 directory. The trainer stops on a non-finite loss or validation MAE.
 
-##### Four-model Slurm sweep
+### Four-model FLOP sweep
 
-Activate the environment from the GotenNet setup above and put the prepared
-`qm9/{train,valid,test}.npz` splits under a shared data directory. Run from the
+Activate the environment from the [GotenNet setup](#gotennet) and put the prepared
+`qm9/{train,valid,test}.npz` splits under a data directory. Run from the
 repository root. The example below generates one job per model for a pilot
 with 5,000 training molecules and seed 1. Replace the example FLOP thresholds
-with the budgets for your experiment, and choose an array range from the
-generator's output. Add partition and account options as required by Slurm.
+with the budgets for your experiment.
 
 ```bash
-export QM9_PYTHON="$VIRTUAL_ENV/bin/python"
 QM9_DATA=/path/to/parent-of-qm9
 python sweep_qm9.py generate sweeps/four-model-pilot.jsonl --pilot \
   --arms egnn painn gotennet uni-egnn --data-dir "$QM9_DATA" \
   --output sweeps/four-model-pilot-runs --flops 100000000000000 500000000000000
-sbatch --array=0-3 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
-  slurm/qm9_sweep.sbatch sweeps/four-model-pilot.jsonl
+manifest=sweeps/four-model-pilot.jsonl
+for ((row=0; row<$(wc -l < "$manifest"); row++)); do
+  python sweep_qm9.py run "$manifest" --row "$row" || break
+done
 ```
 
 After the jobs finish, aggregate the checkpoint evaluations and the paired
@@ -434,7 +296,7 @@ needed, and use a new manifest and output directory. Reduce `--batch-size`
 for the entire matrix if a model exceeds GPU memory. Each run records actual
 FLOPs and any overshoot from the final update at each requested threshold.
 
-##### Estimated FLOP budgets
+### Estimated FLOP budgets
 
 The usual step and epoch runs also log `training_flops` at validation. Use the
 step-based pilot's `validation.csv` to see the accumulated estimate at the
@@ -470,8 +332,10 @@ separate output root from the step sweep.
 ```bash
 python sweep_qm9.py generate sweeps/flops.jsonl --output sweeps/flop-runs \
   --flops 100000000000000 500000000000000 --dry-run
-sbatch --array=0-71 --gres=gpu:1 --cpus-per-task=4 --mem=16G --time=04:00:00 \
-  slurm/qm9_sweep.sbatch sweeps/flops.jsonl
+manifest=sweeps/flops.jsonl
+for ((row=0; row<$(wc -l < "$manifest"); row++)); do
+  python sweep_qm9.py run "$manifest" --row "$row" || break
+done
 MPLBACKEND=Agg python aggregate_qm9.py sweeps/flops.jsonl --output sweeps/flop-summary
 ```
 
@@ -481,7 +345,3 @@ Adam's cosine learning rate using cumulative FLOPs and saves
 Multiple thresholds reached by one update share that model state.
 `results.csv` includes the requested and actual FLOPs, overshoot, and actual
 optimizer steps. Panels and paired differences use the requested threshold.
-
-#### Acknowledgements
-The Robert Bosch GmbH is acknowledged for financial support.
-

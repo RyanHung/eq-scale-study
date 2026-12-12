@@ -1,27 +1,30 @@
+"""Rigid transformations for padded batches of molecular coordinates."""
+
 import torch
 
-"""
-`center(pos, mask)` subtracts each molecule’s centroid from its atom coordinates, using only real atoms.
-QM9 batches pad every molecule to the same number of atoms. Without the mask, the padded atoms would 
-drag the centroid off. This removes translation from the picture.
 
-`random_rotate(pos, reflections=True)` gives every molecule in the batch its own random rotation. It 
-does this by drawing a random 3×3 Gaussian matrix and taking its QR decomposition. That gives a 
-rotation drawn uniformly from all orthogonal matrices.
-    
-"""
-
-def center(pos, mask):
-    """pos (B,N,3), mask (B,N,1): subtract each molecule's centroid over real atoms; padding stays 0."""
-    n = mask.sum(dim=1, keepdim=True).clamp(min=1)
-    return (pos - (pos * mask).sum(dim=1, keepdim=True) / n) * mask
+def center(positions, atom_mask):
+    """Center real atoms in each molecule and zero its padding."""
+    real = atom_mask.unsqueeze(-1)
+    positions = positions.masked_fill(~real, 0)
+    centroid = positions.sum(dim=1, keepdim=True) / real.sum(dim=1, keepdim=True).clamp_min(1)
+    return (positions - centroid).masked_fill(~real, 0)
 
 
-def random_rotate(pos, reflections=True):
-    """One uniformly random rotation (plus reflection if reflections=True) per molecule."""
-    A = torch.randn(pos.size(0), 3, 3, device=pos.device, dtype=pos.dtype)
-    Q, R = torch.linalg.qr(A)
-    Q = Q * torch.sign(torch.diagonal(R, dim1=-2, dim2=-1)).unsqueeze(-2)  # uniform on O(3)
-    if not reflections:
-        Q = Q * torch.det(Q).sign().view(-1, 1, 1)
-    return torch.einsum('bij,bnj->bni', Q, pos)
+def random_rotate(positions, *, reflections=False, generator=None):
+    """Apply an independent Haar rotation to each molecule using unit quaternions.
+
+    Pass a CPU generator for a reproducible stream on either CPU or CUDA.
+    """
+    quaternions = torch.randn(
+        (positions.shape[0], 4), dtype=positions.dtype, generator=generator, device='cpu'
+    )
+    quaternions = torch.nn.functional.normalize(quaternions, dim=-1).to(positions.device)
+    scalar = quaternions[:, None, :1]
+    vector = quaternions[:, None, 1:].expand_as(positions)
+    cross = torch.cross(vector, positions, dim=-1)
+    rotated = positions + 2 * (scalar * cross + torch.cross(vector, cross, dim=-1))
+    if reflections:
+        sign = 2 * torch.randint(2, (positions.shape[0], 1, 1), generator=generator, device='cpu') - 1
+        rotated = rotated * sign.to(positions.device)
+    return rotated

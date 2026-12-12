@@ -106,3 +106,22 @@ class NonEquivGNN(QM9GNN):
 
 
 
+
+
+class E_GCL_raw(E_GCL_mask):
+    """Same layer, but the edge MLP never sees the squared distance."""
+    def coord2radial(self, edge_index, coord):
+        radial, coord_diff = super().coord2radial(edge_index, coord)
+        return torch.zeros_like(radial), coord_diff
+
+
+class NonEquivGNN(EGNN):
+    """Same depth/width as EGNN, but orientation enters as raw coordinates and raw relative vectors."""
+    def __init__(self, in_node_nf, hidden_nf, **kw):
+        super().__init__(in_node_nf + 3, 3, hidden_nf, layer_cls=E_GCL_raw, **kw)
+
+    def forward(self, h0, x, edges, edge_attr, node_mask, edge_mask, n_nodes):
+        row, col = edges
+        edge_attr = x[row] - x[col]
+        h0 = torch.cat([h0, x], dim=1)
+        return super().forward(h0, x, edges, edge_attr, node_mask, edge_mask, n_nodes)
